@@ -1,7 +1,7 @@
 {
-  "why": "What each subagent may do. Read by .claude/hooks/agent_guard.py (PreToolUse); the main session (the orchestrator) never goes through here (except one fixed rule in the guard, for everyone: the main checkout never leaves the main branch — every session loads hooks, guard and scripts from it): settings.json and the user's OK govern it. Terminal rules look at what a command DOES (the program that runs and its arguments), not at its words: a commit message or a `git add` that NAMES a protected script passes; running it doesn't. Every rule has a unique id: scripts/verify/guard_selftest.py checks that removing any of them changes some case (otherwise the rule has no test). The guard that applies is the main branch's: a change made on a branch only takes effect once merged. CUSTOMIZE PER PROJECT: `protected`, the infra/dependency rules and the main branch name in `git-main`.",
+  "why": "What each subagent may do. Read by .claude/hooks/agent_guard.py (PreToolUse); the main session (the orchestrator) never goes through here (except two fixed rules in the guard, for everyone: the main checkout never leaves the main branch — every session loads hooks, guard and scripts from it — and, outside sdd-base, core files aren't written): settings.json and the user's OK govern it. Terminal rules look at what a command DOES (the program that runs and its arguments), not at its words: a commit message or a `git add` that NAMES a protected script passes; running it doesn't. Every rule has a unique id: scripts/verify/guard_selftest.py checks that removing any of them changes some case (otherwise the rule has no test). The guard that applies is the main branch's: a change made on a branch only takes effect once merged. Core file, the same in every project: a project adds its own denials in `sdd.config.json` «guard» (`protected`, `commands`, `never_edit`; same schema, it can only add), and {main_branch} is that file's `main_branch`.",
   "protected": "apply-shared-change[\\w.-]*",
-  "protected_why": "Regex of the scripts that change SHARED state (a database, infra, deploys): only the orchestrator runs them, with the user's OK. Every rule that says {protected} uses it, so it lives in one place. Example name; replace it with yours (e.g. `db_apply\\.py|deploy\\.sh`).",
+  "protected_why": "Regex of the scripts that change SHARED state (a database, infra, deploys): only the orchestrator runs them, with the user's OK. Every rule that says {protected} uses it, so it lives in one place. The name here is an example; add yours in `sdd.config.json` «guard.protected» (e.g. `db_apply\\.py`, `deploy\\.sh`).",
   "roles": {
     "planner": {
       "why": "Only plans: reads the repo and writes its plan.md. No terminal, so it runs nothing.",
@@ -51,7 +51,7 @@
     {"id": "pr-wait-merge", "type": "executes", "script": "(^|/)pr_wait\\.sh$", "option": "--merge",
      "why": "pr_wait.sh --merge runs a `gh pr merge` the guard can't see from the outside (it only sees the command that was run). Merging is the orchestrator's, with the user's OK. Without --merge it only watches the CI: that stays allowed.",
      "reason": "merging a PR (pr_wait.sh --merge) belongs to the orchestrator, with the user's OK. Without --merge you may watch the CI."},
-    {"id": "git-main", "type": "program", "argv": ["git", "checkout|switch"], "any": ["main"],
+    {"id": "git-main", "type": "program", "argv": ["git", "checkout|switch"], "any": ["main|{main_branch}"],
      "reason": "the main branch is off limits for subagents."},
     {"id": "git-branch-delete", "type": "program", "argv": ["git", "branch"], "any": ["-[a-zA-Z]*D[a-zA-Z]*|--delete"],
      "reason": "destructive git operation (deleting a branch)."},
@@ -98,7 +98,7 @@
      "why": "The reviewer verifies with what's installed; reinstalling changes the environment it's measuring.",
      "reason": "the reviewer doesn't install or change dependencies: it verifies with what's there."},
     {"id": "infra-apply", "type": "program", "argv": ["terraform|tofu|kubectl", "apply|destroy|delete"],
-     "why": "Example of a shared-state PROGRAM (as opposed to a script): replace it with yours or delete it.",
+     "why": "Shared-state PROGRAMS (as opposed to scripts); a project adds its own in `sdd.config.json` «guard.commands».",
      "reason": "shared-state command: only the orchestrator runs it, with the user's OK."},
     {"id": "protected-run", "type": "executes", "script": "(^|/){protected}$",
      "why": "Running it, by any path (./x, bash x, python3 x, uv run x, a symlink to it), is what's forbidden; naming it isn't.",
@@ -130,11 +130,11 @@
      "reason": "rm -r outside your feature folder or temp folders."},
     {"id": "guard-files-write", "type": "program",
      "argv": ["sed|perl|ruby|tee|truncate|touch|chmod|rm|unlink|mv|cp|ln|install|rsync|dd"],
-     "paths_match": "^(\\.claude/(hooks/|permissions\\.json$|settings(\\.local)?\\.json$|agents/)|\\.opencode/(plugins?|agents?)/|opencode\\.jsonc?$|\\.mcp\\.json$)",
+     "paths_match": "^(\\.claude/(hooks/|permissions\\.json$|settings(\\.local)?\\.json$|agents/|rules/|core\\.lock\\.json$)|\\.opencode/(plugins?|agents?)/|opencode\\.jsonc?$|\\.mcp\\.json$)",
      "why": "The guard, its rules and the hooks of the MAIN checkout govern every agent (in OpenCode too: .opencode/plugins runs them, and the agents, opencode.json and .mcp.json decide what each one has); a subagent rewriting them disables the guard. Their copies inside a feature folder (.worktrees/…/.claude/) can be edited: they only apply once merged.",
      "reason": "the guard's files in the main checkout aren't modified by subagents (edit them in a feature folder; they apply when merged)."},
     {"id": "guard-files-redirect", "type": "redirect",
-     "paths_match": "^(\\.claude/(hooks/|permissions\\.json$|settings(\\.local)?\\.json$|agents/)|\\.opencode/(plugins?|agents?)/|opencode\\.jsonc?$|\\.mcp\\.json$)",
+     "paths_match": "^(\\.claude/(hooks/|permissions\\.json$|settings(\\.local)?\\.json$|agents/|rules/|core\\.lock\\.json$)|\\.opencode/(plugins?|agents?)/|opencode\\.jsonc?$|\\.mcp\\.json$)",
      "why": "Same as guard-files-write with `echo … > .claude/permissions.json`.",
      "reason": "the guard's files in the main checkout aren't modified by subagents (edit them in a feature folder; they apply when merged)."},
     {"id": "reviewer-git-write", "type": "program", "roles": ["reviewer", "reader"],
@@ -187,6 +187,10 @@
        "why": "zsh isn't the agents' shell; bash's <(…) is covered."},
       {"risk": "find -name pr_wait.sh -exec {} 30 --merge (the program IS find's {} placeholder)",
        "why": "It takes intent to search for the script just to run it under an opaque placeholder. An agent that wants to watch the CI calls it by its path, where --merge is denied as usual."},
+      {"risk": "Writing a core file with inline code, a script or formatter, `find -delete`, `xargs rm`, `git apply`, a download or an archive, or through a loop variable",
+       "why": "The core rule also judges the main session, where a wrong block stops all work: it only looks at the usual writers with readable paths. `scripts/sdd-core.mjs --check` (CI) compares every core file's hash."},
+      {"risk": "Changing the `origin` remote so that the project passes for sdd-base",
+       "why": "It takes intent; the CI check still fails on the changed file."},
       {"risk": "GNU parallel launching pr_wait.sh --merge or another denied command",
        "why": "No agent uses parallel (not on macOS by default); parsing its ::: and {} syntax is a different language. A mistake doesn't produce this."}
     ]
