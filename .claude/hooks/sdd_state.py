@@ -11,23 +11,20 @@ import os
 import re
 import subprocess
 
+import sdd_config
+
 ROOT = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def _main_branch():
-    """The main branch's name lives in ONE place: the CUSTOMIZE block of scripts/worktree.sh
-    (baseline.sh reads it too). SDD_MAIN_BRANCH overrides it (used by scripts/test-hooks.sh)."""
-    if os.environ.get("SDD_MAIN_BRANCH"):
-        return os.environ["SDD_MAIN_BRANCH"]
+    """The main branch's name lives in ONE place: `main_branch` of sdd.config.json
+    (SDD_MAIN_BRANCH overrides it, used by scripts/test-hooks.sh). A broken config falls back
+    to "main": the hooks must keep running so the file can be fixed."""
     try:
-        with open(os.path.join(HERE, "..", "..", "scripts", "worktree.sh"), encoding="utf-8") as f:
-            m = re.search(r'^MAIN_BRANCH="([^"]+)"', f.read(), re.M)
-        if m:
-            return m.group(1)
-    except OSError:
-        pass
-    return "main"
+        return sdd_config.load(os.path.join(HERE, "..", ".."))["main_branch"]
+    except sdd_config.ConfigError:
+        return os.environ.get("SDD_MAIN_BRANCH") or "main"
 
 
 MAIN_BRANCH = _main_branch()
