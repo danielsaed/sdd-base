@@ -24,7 +24,6 @@ DEFAULTS = {
     "main_branch": "main",
     "worktree": {"shared_files": [".env"], "dep_dirs": ["node_modules"], "base_port": 3100},
     "baseline": {"command": ""},
-    "setup": {"playwright_browser": "chromium"},
     "pr_wait": {"deploy": "none", "deploy_paths": "", "check": "", "version_cmd": ""},
     "opencode": {
         "models": {"haiku": "anthropic/claude-haiku-5-5", "sonnet": "anthropic/claude-sonnet-5-5",

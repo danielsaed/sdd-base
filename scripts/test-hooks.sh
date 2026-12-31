@@ -177,6 +177,17 @@ script baseline.sh --rm >/dev/null
 echo '{"baseline":{"command":"exit 3"}}' > "$T/sdd.config.json"
 out=$(script baseline.sh) && bad "a failing baseline.command isn't reported"
 [ -n "$BL" ] && [ -d "$BL" ] && bad "a failing baseline.command left the folder behind"
+# setup.sh installs the browser its server in .mcp.json names (npm, npx… are fake: no network).
+mkdir -p "$B/fakebin"
+printf '#!/bin/sh\necho 1.0\n' > "$B/fakebin/npm"; printf '#!/bin/sh\necho "$@" >> "%s"\n' "$B/npx.log" > "$B/fakebin/npx"
+for f in gh claude opencode; do printf '#!/bin/sh\nexit 0\n' > "$B/fakebin/$f"; done; chmod +x "$B"/fakebin/*
+cp "$T/.mcp.json" "$B/mcp.bak"
+for args in '"--browser", "firefox"' '"--browser=firefox"'; do
+  echo "{\"mcpServers\":{\"playwright\":{\"command\":\"npx\",\"args\":[\"-y\",\"@playwright/mcp@1\",$args]}}}" > "$T/.mcp.json"
+  : > "$B/npx.log"; (cd "$T" && PATH="$B/fakebin:$PATH" bash scripts/setup.sh --check >/dev/null 2>&1)
+  grep -q -- "playwright@1.0 install --dry-run firefox" "$B/npx.log" || bad "setup.sh doesn't take the browser from .mcp.json ($args): $(cat "$B/npx.log")"
+done
+cp "$B/mcp.bak" "$T/.mcp.json"
 echo '{' > "$T/sdd.config.json"
 out=$(script worktree.sh workflow-broken) && bad "a broken sdd.config.json doesn't stop worktree.sh"
 [ -d "$WT/workflow-broken" ] && bad "a broken sdd.config.json still created the folder"
