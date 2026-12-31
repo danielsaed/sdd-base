@@ -3,7 +3,8 @@
 > **Answers:** the agent workflow (who does what, in which order) and how areas and specs
 > are organized, named and closed. **Update when:** a step, a mode or an area rule
 > changes. Roles, permissions and resources: [workflow/README.md](workflow/README.md).
-> The orchestrator's operating manual is `.claude/skills/sdd/SKILL.md`.
+> The orchestrator's operating manual is `.claude/skills/sdd/SKILL.md`; the rules that always
+> apply, [.claude/rules/workflow.md](../.claude/rules/workflow.md). Core file (sdd-base only).
 
 ## Flow
 

@@ -1,15 +1,16 @@
 # Reusable verifications (`scripts/verify/`)
 
-What each script measures, when to use it and its typical command. The detail (every
-case, the why) lives in each file's header: **that is the truth**; this is only the index,
-so the planner can name a script per acceptance criterion and the reviewer can run it.
-Run them from the root or from a feature folder.
+What each of the workflow's scripts measures, when to use it and its typical command. The
+detail (every case, the why) lives in each file's header: **that is the truth**; this is only
+the index, so the planner can name a script per acceptance criterion and the reviewer can run
+it. Run them from the root or from a feature folder. Core file: the project's own checks go
+in [docs/CHECKS.md](../../docs/CHECKS.md).
 
 **Conventions** (keep them in every new script):
 - Exit **0** all good · **1** something fails · **2** the check couldn't be set up. Never
   skip a case silently and report green ([docs/GOTCHAS.md](../../docs/GOTCHAS.md)).
 - Side effects only on your role's reserved resources and temp folders
-  ([areas/workflow/README.md](../../areas/workflow/README.md#resources-per-role)); shared
+  ([AGENTS.md](../../AGENTS.md#resources-per-role)); shared
   state only with rollback or a dry run.
 - A feature's verification goes here as a reusable script, not as a new test.
 
@@ -64,7 +65,7 @@ and repeated builds, not by the code.
   variants, unknown parent = subagent), reminder only in the main session, closeout once per
   turn; built-in mutation (8 mutants). Runs in CI. `node scripts/verify/opencode_selftest.mjs [-v]`
 - **`opencode_e2e.mjs`** — the REAL `opencode` binary driven by a scripted fake model: guard
-  blocks (main + reader), reminder, closeout notice, `bg_run` notice, per-agent tool and
+  blocks (main + reader), the rules loaded with `AGENTS.md` empty, reminder, closeout notice, `bg_run` notice, per-agent tool and
   browser allowlists. Not in CI (needs `opencode` + npm). After upgrading OpenCode or
   touching the plugin/generator/agents. `node scripts/verify/opencode_e2e.mjs [-v]`
 - **`../sync-opencode.mjs`** — generates OpenCode's agents and `opencode.json` from
@@ -72,7 +73,13 @@ and repeated builds, not by the code.
 - **`../setup.sh`** — prerequisites, the CLIs (`--cli`), the Playwright MCP's browser
   (`--with-deps` on Linux) and the OpenCode sync. `scripts/setup.sh [--check]`.
 
-## TODO: your project's checks
-One entry per script, grouped by area (output, data, performance, security…):
-- **`name.ext`** — what it measures (one line). When to use it.
-  `typical command --with --flags` · notable options.
+- **`claude_e2e.mjs`** — the REAL `claude` binary against a local fake model: the workflow
+  rules reach the main session and a subagent with `AGENTS.md` empty. Not in CI (needs
+  `claude`). After touching how the rules load. `node scripts/verify/claude_e2e.mjs`
+- **`../sdd-core.mjs`** — the core lock: `--check` (CI; names each core file or shared entry
+  changed, missing or removed) · `--id` · `--write` (only in `sdd-base`).
+- **`core_selftest.sh`** — in throwaway base and derived projects: what `--check` must fail on
+  and pass, `--write` refused, updates from an older core. Runs in CI.
+  `bash scripts/verify/core_selftest.sh`
+- **`../sdd-update.sh`** — brings the core from `sdd-base` into a feature folder.
+  `scripts/sdd-update.sh [--from <dir|git-url>] [--no-tests]`

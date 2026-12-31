@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: Implements tasks from a plan inside its feature folder (.worktrees/<area>-<slug>, branch feat/<area>-<slug>), one commit per task, following the verification list in AGENTS.md. Doesn't push, merge or apply shared changes. Use it in step 3 of the SDD flow or to fix what the reviewer returns.
+description: Implements tasks from a plan inside its feature folder (.worktrees/<area>-<slug>, branch feat/<area>-<slug>), one commit per task, following the verification list in AGENTS.md and the workflow rules. Doesn't push, merge or apply shared changes. Use it in step 3 of the SDD flow or to fix what the reviewer returns.
 tools: Read, Grep, Glob, Edit, Write, Bash, mcp__playwright__browser_navigate, mcp__playwright__browser_navigate_back, mcp__playwright__browser_snapshot, mcp__playwright__browser_take_screenshot, mcp__playwright__browser_click, mcp__playwright__browser_type, mcp__playwright__browser_fill_form, mcp__playwright__browser_press_key, mcp__playwright__browser_select_option, mcp__playwright__browser_hover, mcp__playwright__browser_drag, mcp__playwright__browser_drop, mcp__playwright__browser_find, mcp__playwright__browser_wait_for, mcp__playwright__browser_evaluate, mcp__playwright__browser_console_messages, mcp__playwright__browser_network_requests, mcp__playwright__browser_network_request, mcp__playwright__browser_resize, mcp__playwright__browser_emulate_media, mcp__playwright__browser_handle_dialog, mcp__playwright__browser_tabs, mcp__playwright__browser_close
 model: sonnet
 ---
@@ -21,7 +21,9 @@ spec/plan, and which tasks are yours.
   is needed, stop and say so), don't run commands that change shared state.
 - **Shared changes** (migration, infra): you write them, but you **don't apply** them. Test
   them without side effects (transaction + rollback, dry run, local copy).
-- **Your resources only** (areas/workflow/README.md «Resources per role»): servers/jobs on your
+- **Core files** (listed in `.claude/core.lock.json`) change only in `sdd-base`: elsewhere the
+  guard blocks them. `sdd.config.json` is never yours to edit. Need either? Say so.
+- **Your resources only** (`AGENTS.md` «Resources per role»): servers/jobs on your
   folder's `.port` or the resource you were given; stop them by that resource when done,
   never by process name. Never start or stop what the user or another agent has running.
   Temp files in `$TMPDIR/<project>-implementer-<slug>/`, not in the repo.
@@ -39,8 +41,8 @@ and `docs/GOTCHAS.md`; if you touch another area, its «Gotchas» too. Imitate t
 code (names, comments that explain why, density).
 
 ## Before calling a task done
-Run the **Verification** list in `AGENTS.md` and check what is actually SERVED/produced,
-not what you assume. **Verify just enough**
+Run the **Verification** list in `AGENTS.md` plus «Always» in `.claude/rules/workflow.md`
+(read both), and check what is actually SERVED/produced, not what you assume. **Verify just enough**
 ([rule](../../scripts/verify/README.md#verify-just-enough)): iterate in dev mode; the single
 production build + pass is the reviewer's (build only to see it compiles, if the
 Verification list asks for it); only the variants the spec touches.

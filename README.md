@@ -41,7 +41,7 @@ comes configured for both tools, so agents can check what a page really renders.
   (the last 3 stay; older ones remain in `main`'s history, even with squash merges), and
   `areas/HISTORY.md` keeps one line per spec. Line limits per doc, checked in CI.
 - **Two tools, one workflow, one source.** Claude Code's files are the source; OpenCode
-  reads the same `AGENTS.md` and skill, gets its agents and config generated from Claude's
+  reads the same `AGENTS.md`, rules and skills, gets its agents and config generated from Claude's
   (checked in CI), and runs the same hooks through a small adapter plugin — guard,
   reminder, closeout and background notices included, tested end to end on the real binary.
 - **Tests that earn their place.** Only tests that catch a bug that already happened or
@@ -63,25 +63,28 @@ Details: [areas/README.md](areas/README.md) · orchestrator manual:
 ## What's inside
 
 ```
-AGENTS.md                      project context template (fill in every TODO; Claude Code
-                                reads it natively — no CLAUDE.md needed)
+AGENTS.md                      the project's facts (a template until bootstrapped; no CLAUDE.md)
+sdd.config.json                the project's settings for the scripts and the guard
+.claude/rules/workflow.md      the workflow's rules, loaded by both tools
+.claude/core.lock.json         the core files and their fingerprints
 areas/README.md                the flow, modes, when to create an area, spec lifecycle
 areas/BACKLOG.md · HISTORY.md  what's next across areas · one line per closed spec
 areas/_template/               area README, spec.md (5-step checklist) and plan.md
-areas/workflow/                example area: roles, permissions, resources per role
+areas/workflow/                the workflow's own area: roles, permissions, guard, lock
 docs/STATUS.md · GOTCHAS.md    what exists today · stack-wide traps that already bit you
 .claude/agents/                planner, implementer, reviewer, reader
 .claude/hooks/                 reminder (every message), closeout (end of turn),
                                agent_guard (per-agent permissions), sdd_state
 .claude/permissions.json       what each role may edit and run, with accepted risks
 .claude/settings.json          deny rules + hook registration
-.claude/skills/sdd/            the orchestrator's manual (OpenCode reads it too)
+.claude/skills/sdd/ bootstrap/ the orchestrator's manual · project start (OpenCode reads them)
 .mcp.json                      MCP servers for both tools (Playwright)
 .opencode/plugins/sdd.js       OpenCode adapter: runs .claude/hooks; bg_run/bg_check tools
 .opencode/agents/ opencode.json  OpenCode agents + config, GENERATED (scripts/sync-opencode.mjs)
 scripts/setup.sh               prerequisites, CLIs, the MCP's browser, the OpenCode sync
 scripts/worktree.sh            isolated folder + branch + port per <area>-<slug> (or docs-<topic>)
 scripts/baseline.sh            disposable copy of main to compare before/after
+scripts/sdd-core.mjs · sdd-update.sh   check the core · bring it from sdd-base
 scripts/check-docs.mjs         doc line limits and at most 3 closed specs per area (CI)
 scripts/test-hooks.sh          self-test of the hooks (CI)
 scripts/pr_wait.sh             watches a PR's CI (and, with --merge, merges + deploy) in ONE background process
@@ -95,31 +98,22 @@ Requirements: [Claude Code](https://claude.com/claude-code) and/or
 [GitHub CLI](https://cli.github.com/) (`gh auth login`). `scripts/setup.sh` checks them
 (`--cli` installs the missing agent CLIs) and installs the Playwright MCP's browser.
 
-This repo is a **template, not a project**: bootstrapping adapts its *content* (the
-`TODO`s, the `CUSTOMIZE PER PROJECT` blocks, the first areas, this README) and keeps the
-rules, flow, hooks, guard and agent permissions as they are unless you ask otherwise. You
-can do the steps below by hand or ask Claude Code to "bootstrap a project from this
-template" — it follows the same rule (stated at the top of `AGENTS.md`).
+This repo is a **template, not a project**.
 
-1. Click **Use this template** on GitHub (or clone it) to create your project, then run
+1. Click **Use this template** on GitHub to create your project, clone it and run
    `scripts/setup.sh` (on Linux, `--with-deps` adds the browser's system libraries).
-2. Fill in every `TODO` in `AGENTS.md` (and replace its template notice with your
-   project's context) — above all the **Verification** list: it's exactly what the
-   implementer and reviewer run.
-3. Adjust the `CUSTOMIZE PER PROJECT` blocks:
-   - `scripts/worktree.sh`: shared files to link, dependency folders to clone, base port;
-   - `scripts/baseline.sh`: what runs in the copy of `main` (`run_baseline`);
-   - `.claude/permissions.json`: your protected scripts (`protected`) and shared-state
-     commands; then `python3 scripts/verify/guard_selftest.py`;
-   - `areas/workflow/README.md`: the «Resources per role» table;
-   - `scripts/check-docs.mjs`: line limits;
-   - `scripts/sync-opencode.mjs`: OpenCode model per alias (`MODELS`), then run it.
-4. Add your project's jobs to `.github/workflows/ci.yml`.
-5. Create your first areas from `areas/_template/README.md` (one per subsystem; a few to
-   start, 8-15 once mature — rules in `areas/README.md`) and list them in `docs/STATUS.md`.
-6. Open Claude Code (`claude`) or OpenCode (`opencode`) in the repo and ask for your first
-   feature. It will write
-   `areas/<area>/open/<slug>/spec.md` and wait for your OK.
+2. Open Claude Code (`claude`) or OpenCode (`opencode`) and ask it to **bootstrap the
+   project** (skill `bootstrap`): it asks what you're building and how it's checked, fills
+   only your project's files (`AGENTS.md`, `sdd.config.json`, docs, CI), proposes the first
+   areas and opens a PR.
+3. Ask for your first feature: it writes `areas/<area>/open/<slug>/spec.md` and waits for
+   your OK.
+
+**Core and project.** The workflow (rules, hooks, agents, scripts) is the same in every
+project and locked there: a guard blocks edits and CI checks `.claude/core.lock.json`. What
+varies lives in `AGENTS.md` (facts and exceptions) and `sdd.config.json` (settings).
+**Update:** run `scripts/sdd-update.sh` in a feature folder; it brings this repo's core and
+ends in a normal PR.
 
 Agents defined in `.claude/agents/` load when a session starts; hooks apply immediately
 (Claude Code). OpenCode loads everything at start: restart it after a change.
