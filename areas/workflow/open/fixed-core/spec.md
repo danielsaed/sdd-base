@@ -3,7 +3,7 @@
 <!-- The closeout hook reads this list. Tick [x] each step as you finish it, in order. -->
 - [x] 1 spec approved by the user
 - [x] 2 plan (planner; in quick mode tick it as "n/a")
-- [ ] 3 code (implementer, commits on feat/<area>-<slug>)
+- [x] 3 code (implementer, commits on feat/<area>-<slug>)
 - [ ] 4 verified (reviewer: all criteria green; shared change applied with OK if compatible)
 - [ ] 5 close: area README + STATUS + BACKLOG + HISTORY; this spec → done/ with Outcome, delete plan.md → PR (merged with OK)
 
