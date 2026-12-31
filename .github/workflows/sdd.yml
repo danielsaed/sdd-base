@@ -1,0 +1,43 @@
+# The workflow's own CI (Claude Code and OpenCode). Core file, the same in every project: a
+# project's jobs (type check, lint, tests, build) go in ci.yml.
+name: SDD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  workflow:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The core (rules, hooks, agents, scripts) is the one in the lock, and the project's
+      # own files keep the entries it needs: nothing was edited or removed by hand.
+      - name: Core untouched
+        run: node scripts/sdd-core.mjs --check
+      # Docs within their line limits: a doc that grows unchecked stops being read.
+      - name: Docs within their limits
+        run: node scripts/check-docs.mjs
+      # Agent permissions (guard self-test: cases + mutation per rule) and closeout rules
+      # still hold. A broken guard blocks every agent or lets through push/shared changes.
+      - name: Hooks self-test
+        run: bash scripts/test-hooks.sh
+      # --check catches a drifted project, and an update never writes a project file.
+      - name: Core lock and update self-test
+        run: bash scripts/verify/core_selftest.sh
+      # scripts/pr_wait.sh against a fake `gh`: never merges without --merge, nor with a
+      # red/cancelled/checkless CI either; the summary stays 1 line.
+      - name: pr_wait.sh self-test
+        run: bash scripts/verify/pr_wait_selftest.sh
+      # OpenCode's agents and opencode.json are generated from Claude Code's (.claude/agents,
+      # settings.json, .mcp.json): a source edited without re-running the generator fails here.
+      - name: OpenCode config in sync
+        run: node scripts/sync-opencode.mjs --check
+      # The adapter that runs the hooks under OpenCode (.opencode/plugins/sdd.js), with a
+      # fake client: guard, reminder and closeout translated right; built-in mutation.
+      - name: OpenCode adapter self-test
+        run: node scripts/verify/opencode_selftest.mjs

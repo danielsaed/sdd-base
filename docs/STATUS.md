@@ -14,5 +14,5 @@
 
 | Area | What's there | Detail |
 |---|---|---|
-| workflow | the agent workflow: roles, permission guard, hooks, feature folders | [areas/workflow](../areas/workflow/README.md) |
+| workflow | the agent workflow: rules, roles, guard, hooks, feature folders; core locked in projects (`sdd-core.mjs`), updated with `sdd-update.sh`, settings in `sdd.config.json` | [areas/workflow](../areas/workflow/README.md) |
 | … | … | — |
