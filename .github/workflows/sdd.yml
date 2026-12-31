@@ -2,9 +2,13 @@
 # project's jobs (type check, lint, tests, build) go in ci.yml.
 name: SDD
 
+# On every PR and after each merge, whatever the default branch is called: the workflow's own
+# branches (scripts/worktree.sh) are the ones left out of `push`, so a PR doesn't run twice.
+# WHY not a job `if` on the default branch: it would leave a skipped check on the PR's commit,
+# and a lone skipped check passes for a green CI (scripts/pr_wait.sh, branch protection).
 on:
   push:
-    branches: [main]
+    branches-ignore: ["feat/**", "docs/**"]
   pull_request:
 
 jobs:
