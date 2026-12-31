@@ -1,7 +1,7 @@
 # workflow/fixed-core · Fixed rules out of AGENTS.md, locked and updatable
 
 <!-- The closeout hook reads this list. Tick [x] each step as you finish it, in order. -->
-- [ ] 1 spec approved by the user
+- [x] 1 spec approved by the user
 - [ ] 2 plan (planner; in quick mode tick it as "n/a")
 - [ ] 3 code (implementer, commits on feat/<area>-<slug>)
 - [ ] 4 verified (reviewer: all criteria green; shared change applied with OK if compatible)
