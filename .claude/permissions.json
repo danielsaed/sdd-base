@@ -187,7 +187,7 @@
        "why": "zsh isn't the agents' shell; bash's <(…) is covered."},
       {"risk": "find -name pr_wait.sh -exec {} 30 --merge (the program IS find's {} placeholder)",
        "why": "It takes intent to search for the script just to run it under an opaque placeholder. An agent that wants to watch the CI calls it by its path, where --merge is denied as usual."},
-      {"risk": "Writing a core file with inline code, a script or formatter, `find -delete`, `xargs rm`, `git apply`, a download or an archive, or through a loop variable",
+      {"risk": "Writing a core file with inline code, a script or formatter, `find -delete`, `xargs rm`, `git apply`, `patch`, a download or an archive, with a less usual in-place editor (`gsed -i`, `awk -i inplace`, `sed -i {}` inside `find -exec`), or where the path can't be followed (a loop variable, after `pushd` or an arithmetic expansion)",
        "why": "The core rule also judges the main session, where a wrong block stops all work: it only looks at the usual writers with readable paths. `scripts/sdd-core.mjs --check` (CI) compares every core file's hash."},
       {"risk": "Changing the `origin` remote so that the project passes for sdd-base",
        "why": "It takes intent; the CI check still fails on the changed file."},

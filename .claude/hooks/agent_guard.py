@@ -843,7 +843,10 @@ def touched(rel, kind, core):
     """The core file that writing `rel` changes, or None. `kind`: "file" = that exact path;
     "folder" = also a folder that holds one (rm, mv); "merge" = the same and a whole feature
     folder counts too (removing one is normal work; copying another tree over it isn't).
-    Wildcards match as in the shell: name by name, `*` doesn't match a leading dot."""
+    A pair (kind, source folder) = a tree that can be looked into: only the core files that
+    exist in it count. Wildcards match as in the shell: name by name, `*` doesn't match a
+    leading dot."""
+    kind, source = kind if isinstance(kind, tuple) else (kind, None)
     if rel is None or (rel == "" and kind != "merge"):
         return None
     want = [] if rel in ("", ".") else rel.split("/")
@@ -855,7 +858,8 @@ def touched(rel, kind, core):
         return (rel if want else LOCK) if same([".claude"]) and (kind != "file" or len(want) > 1) else None
     for f in sorted(core):
         have = f.split("/")
-        if (len(have) == len(want) or (kind != "file" and len(have) > len(want))) and same(have):
+        if (len(have) == len(want) or (kind != "file" and len(have) > len(want))) and same(have) and (
+                source is None or os.path.lexists(os.path.join(source, *have[len(want):]))):
             return f
     return None
 
@@ -923,7 +927,7 @@ def written(c):
         for p in map(at, paths):
             if p:
                 out.append((p, kind))
-                if kind != "folder" and os.path.islink(p):  # writing through a link; rm removes the link
+                if "folder" not in (kind, kind[0]) and os.path.islink(p):  # writing through a link; rm removes the link
                     out.append((os.path.realpath(p), kind))
 
     def into(sources, dest, tree):
@@ -931,8 +935,15 @@ def written(c):
         d = at(dest)
         if not d:
             return
+
+        def kind_of(kind, src):
+            """With its source, if it can be read now: then only what it holds lands. If it can't
+            (a variable, a remote, not there yet) or rsync also deletes, anything may."""
+            if not tree or not src or not os.access(src, os.R_OK | os.X_OK) or (b == "rsync" and has(r"--del.*")):
+                return kind if tree else "file"
+            return kind, src
         if not (len(sources) > 1 or dest.endswith("/") or os.path.isdir(d)):
-            add([d], "folder" if tree else "file")
+            add([d], kind_of("folder", at(sources[0]) if sources else None))
             return
         for s in sources:
             contents = s.endswith("/") if b == "rsync" else False
@@ -941,10 +952,11 @@ def written(c):
             if full and re.search(r"[*?\[]", name):  # what it matches now; if nothing yet, the pattern
                 names = [os.path.basename(x) for x in glob.glob(full)[:500]] or names
             for n in names:
+                src = full and (full if n == name else os.path.join(os.path.dirname(full), n))
                 if contents or n in ("", ".", ".."):
-                    add([d] if tree else [], "merge")
+                    add([d] if tree else [], kind_of("merge", src))
                 else:
-                    add([os.path.join(d, n)], "folder" if tree else "file")
+                    add([os.path.join(d, n)], kind_of("folder", src))
 
     add([d for op, d in c.redir if ">" in op], "file")
     if not a:

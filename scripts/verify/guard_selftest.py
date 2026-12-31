@@ -520,9 +520,15 @@ WRITES = [
 WRITERS = list(dict.fromkeys(w for w, _ in WRITES))
 
 
-def core_cases(rp, wt, base, bare, nolock, badlock):
+# A whole tree copied over the checkout. {s} = a folder with scripts/: in one no file would land on
+# a core path (passes), in the other just one would (blocked, and the message names that one).
+TREES = ["cp -r {s}/scripts {w}.", "cp -r {s}/. {w}.", "cp -a {s}/* {w}.", "cp -rt {w}. {s}/scripts", "mv {s}/scripts {w}.",
+         "rsync -a {s}/ {w}.", "rsync -a {s}/scripts/ {w}scripts"]
+
+
+def core_cases(rp, wt, base, bare, nolock, badlock, trees):
     """[(description, project, agent | None, tool, input, cwd, "core" | "ok" | "no")]; "core" =
-    blocked, and by the core rule."""
+    blocked, and by the core rule. `trees`: the two sources of TREES, (without, with) a core file."""
     out = []
 
     def add(desc, tool_inp, expected, agent=None, proj=rp, cwd=None):
@@ -544,6 +550,10 @@ def core_cases(rp, wt, base, bare, nolock, badlock):
                         "cp -r /tmp/x/scripts {w}.", "cp -r /tmp/x/. {w}.", "cp -r /tmp/x/. {w}scripts", "rsync -a /tmp/x/ {w}scripts",
                         "cp /tmp/none/*.sh {w}scripts/"):
                 add("folder or wildcard", bash(cmd.format(w=where)), "core", agent)
+            for cmd in TREES:
+                for source, expected in zip(trees, ("ok", "core")):
+                    add("a tree looked into", bash(cmd.format(s=source, w=where)), expected, agent)
+            add("rsync --delete removes what the source lacks", bash(f"rsync -a --delete {trees[0]}/scripts/ {where}scripts"), "core", agent)
             add("git checkout v1 -- .", bash(f"git -C {where or '.'} checkout v1 -- ."), "core", agent)
     for f in MINE:
         add("main edits a project file", write(f), "ok")
@@ -628,9 +638,14 @@ def core_section(tmp, verbose, mutate):
     rp = project(os.path.join(tmp, "derived"), url, lock_text())
     wt = os.path.join(rp, ".worktrees", "x")
     os.symlink("../scripts/setup.sh", os.path.join(rp, "src", "link-to-core"))
+    trees = [os.path.join(tmp, "tree-own"), os.path.join(tmp, "tree-core")]
+    for tree, names in zip(trees, (["old.sh", "verify/old.md"], ["old.sh", "setup.sh"])):
+        for f in names:
+            os.makedirs(os.path.dirname(os.path.join(tree, "scripts", f)), exist_ok=True)
+            open(os.path.join(tree, "scripts", f), "w").close()
     cases = core_cases(rp, wt, project(os.path.join(tmp, "base"), base_url, lock_text()),
                        project(os.path.join(tmp, "bare"), None, lock_text()), project(os.path.join(tmp, "nolock"), url, None),
-                       project(os.path.join(tmp, "badlock"), url, "<<<<<<< HEAD\n{"))
+                       project(os.path.join(tmp, "badlock"), url, "<<<<<<< HEAD\n{"), trees)
     g, fails = load_guard(), 0
     perms = g.load(PERMISSIONS)
 
@@ -644,6 +659,11 @@ def core_section(tmp, verbose, mutate):
         if verbose or got != expected:
             print(f"{'ok ' if got == expected else 'BAD'} [core · {agent or 'main'}] {desc}: {tool} "
                   f"{json.dumps(next(iter(inp.values())))}: expected {expected}, got {got}")
+    for cmd in TREES:  # not the first core file by name: the one the copy brings
+        reason = g.decide(core_payload(None, *bash(cmd.format(s=trees[1], w="")), rp), perms, rp) or ""
+        if not reason.startswith("«scripts/setup.sh»"):
+            print(f"BAD [core] {cmd}: the message doesn't name scripts/setup.sh: {reason[:80]}")
+            fails += 1
     # In-process above (hundreds); by subprocess, with no flags, one per kind.
     shown = [c for c in cases if c[0] in ("NotebookEdit", "reviewer too", "no remote: locked", "root = a feature folder") or "sdd-base" in c[0]
              or c[4].get("command") in ("rm -f scripts/setup.sh", "rm -f .worktrees/x/scripts/setup.sh", "rm -f scripts/mine.sh", "cat scripts/setup.sh")]
@@ -687,6 +707,8 @@ def core_section(tmp, verbose, mutate):
         ("a folder holding core files doesn't count", {"touched": lambda r, k, c: real["touched"](r, "file", c)}),
         ("removing a whole feature folder counts", {"touched": lambda r, k, c: real["touched"](r, "merge" if k == "folder" else k, c)}),
         ("a tree copied over a feature folder doesn't", {"touched": lambda r, k, c: real["touched"](r, "folder" if k == "merge" else k, c)}),
+        ("a tree isn't looked into", {"touched": lambda r, k, c: real["touched"](r, k[0] if isinstance(k, tuple) else k, c)}),
+        ("a tree that can be looked into never counts", {"touched": lambda r, k, c: None if isinstance(k, tuple) else real["touched"](r, k, c)}),
         ("the subagents' parser", {"readable_commands": strict}),
         ("restoring from main is a write", {"other_version": lambda rev: True}),
         ("restoring from any version isn't", {"other_version": lambda rev: False}),
