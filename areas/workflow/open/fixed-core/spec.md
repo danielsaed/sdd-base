@@ -88,6 +88,11 @@ areas and specs work, or what either tool can do.
       green, the reminder's notice gone and still ≤ 600 characters → reviewer + `test-hooks.sh`
 - [ ] Context loaded at start (rules + `AGENTS.md` template) ≤ today's 120 lines + 15%;
       limits: rules 100, `AGENTS.md` 150 → `scripts/check-docs.mjs`
+- [ ] (review 1) `--check` fails on what switches the rules off without touching a core file:
+      `disableAllHooks`, a core hook entry altered in any field, `claudeMdExcludes` hitting the
+      rules, a `CLAUDE.md` that hides `AGENTS.md`, the rules line inside a comment → `core_selftest.sh`
+- [ ] (review 1) A project's own deny entry never breaks the sync; a committed core change has a
+      documented way back that keeps the project's work → `core_selftest.sh`
 - [ ] CI green, all existing self-tests included → `scripts/pr_wait.sh N`
 
 ## Out of scope
