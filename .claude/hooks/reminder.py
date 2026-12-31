@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """UserPromptSubmit: reminds the orchestrator of the flow and its state on EVERY message.
 
-WHY. In long sessions the AGENTS.md loaded at the start loses weight and steps get
+WHY. In long sessions the rules loaded at the start lose weight and steps get
 skipped (delegating, asking for the OK, closing docs). This re-injects the step each open
 spec is at and what gets forgotten most. It goes into the context of EVERY message, so
 it's short (<= 600 characters with 1 open spec + 1 pending PR, measured by

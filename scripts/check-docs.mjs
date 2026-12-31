@@ -80,7 +80,7 @@ for (const [f, limit] of Object.entries(files)) {
   if (n > limit) bad++;
   rows.push(`${n <= limit ? "  " : "✗ "}${String(n).padStart(4)} / ${String(limit).padEnd(4)} ${f}`);
 }
-// Every living doc says what it answers and when to update it (AGENTS.md rule).
+// Every living doc says what it answers and when to update it (rule: .claude/rules/workflow.md).
 for (const f of header) {
   if (existsSync(f) && !/Answers:/.test(readFileSync(f, "utf8").slice(0, 800))) {
     bad++;

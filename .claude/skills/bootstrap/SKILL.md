@@ -9,7 +9,7 @@ You (the main session) write these changes yourself: subagents can't edit `sdd.c
 Fill **content**; the rules, flow, hooks, guard and agents stay as they are.
 
 ## 0. Check where you are
-- Read `AGENTS.md`, `.claude/rules/workflow.md` and `areas/README.md`. No `TODO` left in
+- Read `AGENTS.md`, `.claude/rules/workflow.md` and `areas/README.md`. No TODO placeholder left in
   `AGENTS.md` = already bootstrapped: say so and stop.
 - `python3 .claude/hooks/sdd_config.py is-base` exits 0 when `origin` is still `sdd-base`
   (a plain clone, or the template itself): core unlocked and no reminder. Stop and ask; for a
@@ -25,7 +25,7 @@ Fill **content**; the rules, flow, hooks, guard and agents stay as they are.
 4. **Care:** what agents must never touch or run (the user's processes and ports, scripts
    that change a database, infra or production); how deploys happen and how to check them.
 
-An unknown answer is written as such (e.g. «no tests yet»), never invented nor left as `TODO`.
+An unknown answer is written as such (e.g. «no tests yet»), never invented nor left as a TODO.
 
 ## 2. Branch and spec
 The first change follows the same rule as any other: branch + PR, never directly on the main
@@ -38,7 +38,7 @@ a quick-mode spec, `areas/workflow/open/bootstrap/spec.md` (from the template; O
 ## 3. Fill the project files
 | File | With |
 |---|---|
-| `AGENTS.md` | every `TODO` from the answers; remove the template notice; keep the «Workflow rules» line exactly as is |
+| `AGENTS.md` | every TODO from the answers; remove the template notice; keep the «Workflow rules» line exactly as is |
 | `sdd.config.json` | `main_branch`; `worktree.shared_files` (secret files to link), `dep_dirs`, `base_port`; `baseline.command`; `setup.playwright_browser`; `pr_wait.*` (deploy and production check); `opencode.models`; `docs.limits`; `guard.protected` (regex of scripts that change shared state), `commands` and `never_edit` (same shape as in `.claude/permissions.json`; they only add denials) |
 | `docs/CHECKS.md` | the project's check scripts and read-only commands |
 | `docs/STATUS.md` | one sentence and one row per area |

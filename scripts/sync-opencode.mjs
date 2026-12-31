@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Generates OpenCode's config from Claude Code's, so both tools run the SAME workflow and
-// every fact keeps ONE home (AGENTS.md, «One fact, ONE home»):
+// every fact keeps ONE home (.claude/rules/workflow.md, «One fact, ONE home»):
 //
 //   source (edit this)                 generated (never by hand)
 //   .claude/agents/<name>.md       →   .opencode/agents/<name>.md (+ model variants, below)

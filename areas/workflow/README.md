@@ -51,14 +51,15 @@ Which is which: [rules](../../.claude/rules/workflow.md#core-project-and-shared-
 - **Update:** `scripts/sdd-update.sh`, in a feature folder, brings the core from
   `sdd-base`'s `main`: replaces and deletes core files, adds missing shared entries, runs the
   sync and self-tests. Never writes a project file; stops before writing if a core file was
-  changed locally. Ends in a normal PR.
+  changed locally, a new core file collides with one of the project's or a file it would
+  write has uncommitted changes. Ends in a normal PR.
 - **Rules loading:** Claude Code reads `.claude/rules/*.md` by itself; OpenCode through
   `instructions` in the generated `opencode.json`.
 
 Hooks (in OpenCode, run by `.opencode/plugins/sdd.js`: «Claude Code and OpenCode» below):
 `reminder.py` re-injects each open spec's step on every message, trimmed to stay under 600
 characters (the rest of the rules live in the rules file and skill `sdd`), and shows a ⚠ when
-the project isn't bootstrapped (`TODO`s left in `AGENTS.md`, outside `sdd-base`) or
+the project isn't bootstrapped (placeholders left in `AGENTS.md`, outside `sdd-base`) or
 the main checkout is on another branch (also seen from a worktree); `closeout.py` won't
 let a turn end on a skipped step or an incomplete close, and recalls the close ritual (new
 user preferences → `AGENTS.md`, pending → `BACKLOG.md`); both read `sdd_state.py`.
