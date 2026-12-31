@@ -69,7 +69,8 @@ and repeated builds, not by the code.
   browser allowlists. Not in CI (needs `opencode` + npm). After upgrading OpenCode or
   touching the plugin/generator/agents. `node scripts/verify/opencode_e2e.mjs [-v]`
 - **`../sync-opencode.mjs`** — generates OpenCode's agents and `opencode.json` from
-  `.claude/agents`, `.claude/settings.json` and `.mcp.json`. `--check` in CI (exit 1 if stale).
+  `.claude/agents`, `.claude/settings.json` and `.mcp.json`. `--check` in CI (exit 1 if stale;
+  a project's deny rule that OpenCode can't express only warns).
 - **`../setup.sh`** — prerequisites, the CLIs (`--cli`), the Playwright MCP's browser
   (`--with-deps` on Linux) and the OpenCode sync. `scripts/setup.sh [--check]`.
 
@@ -77,9 +78,11 @@ and repeated builds, not by the code.
   rules reach the main session and a subagent with `AGENTS.md` empty. Not in CI (needs
   `claude`). After touching how the rules load. `node scripts/verify/claude_e2e.mjs`
 - **`../sdd-core.mjs`** — the core lock: `--check` (CI; names each core file or shared entry
-  changed, missing or removed) · `--id` · `--write` (only in `sdd-base`).
+  changed, missing or removed, and what switches the rules off) · `--id` · `--write` (only in
+  `sdd-base`).
 - **`core_selftest.sh`** — in throwaway base and derived projects: what `--check` must fail on
-  and pass, `--write` refused, updates from an older core. Runs in CI.
+  and pass, `--write` refused, updates from an older core, discarded local changes, a project's
+  own deny rules in the OpenCode sync; built-in mutation. Runs in CI.
   `bash scripts/verify/core_selftest.sh`
 - **`../sdd-update.sh`** — brings the core from `sdd-base` into a feature folder.
-  `scripts/sdd-update.sh [--from <dir|git-url>] [--no-tests]`
+  `scripts/sdd-update.sh [--from <dir|git-url>] [--discard-core-changes] [--no-tests]`

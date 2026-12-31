@@ -42,7 +42,8 @@ the flow to the user without waiting to be asked; if it's small and one-off, jus
 - **Bootstrapping a project from this template:** skill `bootstrap` (content, not rules).
 - **Updating the workflow from `sdd-base`** (when the user asks): `scripts/worktree.sh
   workflow-update`, run `scripts/sdd-update.sh` in that folder, then commit and a normal PR.
-  It stops without writing if a core file was changed locally.
+  It stops without writing if a core file was changed locally; dropping those changes for the
+  source's (`--discard-core-changes`) needs the user's OK.
 
 ## 1. Spec  (you)
 1. **Area:** the existing one where most of the spec falls (`ls areas/`). A new area only

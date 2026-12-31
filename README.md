@@ -113,7 +113,7 @@ This repo is a **template, not a project**.
 project and locked there: a guard blocks edits and CI checks `.claude/core.lock.json`. What
 varies lives in `AGENTS.md` (facts and exceptions) and `sdd.config.json` (settings).
 **Update:** run `scripts/sdd-update.sh` in a feature folder; it brings this repo's core and
-ends in a normal PR.
+ends in a normal PR (`--discard-core-changes` if a core file was changed in the project).
 
 Agents defined in `.claude/agents/` load when a session starts; hooks apply immediately
 (Claude Code). OpenCode loads everything at start: restart it after a change.

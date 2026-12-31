@@ -44,15 +44,23 @@ commands, never-edit paths); an invalid one denies every subagent.
 Which is which: [rules](../../.claude/rules/workflow.md#core-project-and-shared-files).
 - **Lock:** `.claude/core.lock.json` lists the core files with their fingerprints, the shared
   entries and one short **core id** (same id = same rules). `node scripts/sdd-core.mjs
-  --check` (CI) names every core file changed or missing, any shared entry removed and a
-  missing «Workflow rules» line in `AGENTS.md`; `--write` renews the lock, only in
-  `sdd-base`. The list of core files is `CORE_FILES` in that script.
+  --check` (CI) names every core file changed or missing and any shared entry removed, altered
+  (hooks count with all their fields) or undone (`!line` in `.gitignore`); `--write` renews the
+  lock, only in `sdd-base`. The list of core files is `CORE_FILES` in that script.
+- **Also fails `--check`**, because it switches the rules off with the core intact:
+  `disableAllHooks`; a `claudeMdExcludes` pattern that could match the rules or `AGENTS.md`
+  (absolute patterns count for any parent folder: start yours with `**/`); a `CLAUDE.md`,
+  `.claude/CLAUDE.md` or `CLAUDE.local.md` that doesn't import `@AGENTS.md` (Claude Code then
+  stops reading it); the «Workflow rules» line of `AGENTS.md` gone or inside a comment.
+  Writing them isn't blocked (`settings.json` is shared): CI catches it.
 - **Am I `sdd-base`?** Decided by the `origin` remote; no remote = no (locked).
 - **Update:** `scripts/sdd-update.sh`, in a feature folder, brings the core from
   `sdd-base`'s `main`: replaces and deletes core files, adds missing shared entries, runs the
   sync and self-tests. Never writes a project file; stops before writing if a core file was
   changed locally, a new core file collides with one of the project's or a file it would
   write has uncommitted changes. Ends in a normal PR.
+- **A core file was changed here and committed?** `scripts/sdd-update.sh --discard-core-changes`
+  puts the source's back (the lock included) and lists what it dropped, which stays in git.
 - **Rules loading:** Claude Code reads `.claude/rules/*.md` by itself; OpenCode through
   `instructions` in the generated `opencode.json`.
 
@@ -85,9 +93,12 @@ the orchestrator, the implementer and the reviewer (an allowlist of `browser_*` 
 `tools:`; no `browser_run_code_unsafe`, which runs code outside the page, nor
 `browser_file_upload`, which reads local files); planner and reader don't. **One browser per
 session**, shared by its agents: never two agents with it at once (the orchestrator says
-who); `browser_close` when done. For most checks a command-line request is enough. Remove
-`--headless` to watch it; another MCP server = one more entry in `.mcp.json`, then
-`node scripts/sync-opencode.mjs`.
+who); `browser_close` when done. For most checks a command-line request is enough.
+The `playwright` entry is core: **to watch the browser or use another one**, add your own entry
+to `.mcp.json` under another name (e.g. `playwright-visible`, without `--headless`), then
+`node scripts/sync-opencode.mjs`. Agents' allowlists name `playwright`, so only the main session
+gets the new one, unless the project adds an agent of its own that lists it. Any other MCP server
+is added the same way.
 
 ### Shared files
 Shared files (secrets) are **linked** into each feature folder, not copied: a copy goes
@@ -107,7 +118,7 @@ same `.claude/hooks/*.py`:
 | context, skills | `AGENTS.md`, `.claude/skills/` | the same files (read natively) |
 | workflow rules | `.claude/rules/*.md` | `opencode.json` `instructions`: generated |
 | agents | `.claude/agents/*.md` | `.opencode/agents/*.md`: generated; `tools:` → `permission:`, model alias → `opencode.models` in `sdd.config.json` |
-| main session's deny rules | `.claude/settings.json` | `opencode.json` `permission`: generated |
+| deny rules | `.claude/settings.json` | `opencode.json` `permission`: generated; a project's rule OpenCode can't express (e.g. `WebFetch(domain:…)`) only gives a warning: it applies in Claude Code alone |
 | MCP servers | `.mcp.json` | `opencode.json` `mcp`: generated |
 | guard (PreToolUse) | `agent_guard.py` | the plugin, on `tool.execute.before` (subagent = session with a parent) |
 | reminder (UserPromptSubmit) | `reminder.py` | the plugin: into the turn's system prompt |

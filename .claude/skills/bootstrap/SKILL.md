@@ -15,6 +15,8 @@ Fill **content**; the rules, flow, hooks, guard and agents stay as they are.
   (a plain clone, or the template itself): core unlocked and no reminder. Stop and ask; for a
   new project the user points `origin` to its repo (or removes it) first.
 - If there is already code, read its manifests, scripts and CI, and only confirm what you found.
+  Its `CLAUDE.md`, if any, hides `AGENTS.md` from Claude Code: move its facts there and delete it
+  (or leave a line `@AGENTS.md` in it).
 
 ## 1. Ask (one message, grouped, in the user's language; skip what you already know)
 1. **Product and author:** what it is, for whom, what matters most; your background, how to
@@ -39,7 +41,7 @@ a quick-mode spec, `areas/workflow/open/bootstrap/spec.md` (from the template; O
 | File | With |
 |---|---|
 | `AGENTS.md` | every TODO from the answers; remove the template notice; keep the «Workflow rules» line exactly as is |
-| `sdd.config.json` | `main_branch`; `worktree.shared_files` (secret files to link), `dep_dirs`, `base_port`; `baseline.command`; `setup.playwright_browser`; `pr_wait.*` (deploy and production check); `opencode.models`; `docs.limits`; `guard.protected` (regex of scripts that change shared state), `commands` and `never_edit` (same shape as in `.claude/permissions.json`; they only add denials) |
+| `sdd.config.json` | `main_branch`; `worktree.shared_files` (secret files to link), `dep_dirs`, `base_port`; `baseline.command`; `pr_wait.*` (deploy and production check); `opencode.models`; `docs.limits`; `guard.protected` (regex of scripts that change shared state), `commands` and `never_edit` (same shape as in `.claude/permissions.json`; they only add denials) |
 | `docs/CHECKS.md` | the project's check scripts and read-only commands |
 | `docs/STATUS.md` | one sentence and one row per area |
 | `docs/*.md` | only what ANY task needs, with «Answers / Update when»; list it in `AGENTS.md` «Project docs» |
@@ -52,7 +54,8 @@ Create each from `areas/_template/README.md` as `areas/<area>/README.md`.
 
 ## Never touch
 - The files listed in `.claude/core.lock.json`, and the lock.
-- The core's entries in `.claude/settings.json`, `.mcp.json` and `.gitignore` (adding is fine).
+- The core's entries in `.claude/settings.json`, `.mcp.json` and `.gitignore` (adding is fine), nor
+  switch them off (`disableAllHooks`, `claudeMdExcludes` over the rules): CI fails.
 - `.opencode/agents/` and `opencode.json` by hand: `node scripts/sync-opencode.mjs` writes them
   (run it if you changed models or any of its sources).
 - `.env` files, dependencies, product code.
