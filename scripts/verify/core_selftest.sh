@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Self-test of the locked core: scripts/sdd-core.mjs (--check, --write, --apply) and
-# scripts/sdd-update.sh. It protects two invariants: a project can't silently drift from
-# the core, and an update never writes a project file nor loses anybody's work.
+# Self-test of the locked core: scripts/sdd-core.mjs (--check, --write, --apply),
+# scripts/sdd-update.sh and what scripts/sync-opencode.mjs does with a project's own deny
+# rules. It protects two invariants: a project can't silently drift from the core (nor switch
+# its rules off), and an update never writes a project file nor loses anybody's work.
 #
 # It builds, in a temp folder, a BASE copy of this tree's core (origin sdd-base, lock
 # written there: the committed lock is never trusted) and DERIVED projects from it. Only
@@ -153,11 +154,46 @@ broken missing "$R" "core file missing" "a rule deleted" "rm $R"
 broken coreid core.lock.json "edited by hand" "the lock edited by hand" \
   "edit_json .claude/core.lock.json 'd[\"files\"].pop(\".claude/rules/workflow.md\")'"
 broken hook .claude/settings.json "PreToolUse hook removed" "a hook deleted" "edit_json .claude/settings.json 'd[\"hooks\"].pop(\"PreToolUse\")'"
+# With the command untouched, any other field can switch the guard off.
+pre="d['hooks']['PreToolUse'][0]"
+for how in "$pre['hooks'][0]['async']=True" "$pre['hooks'][0]['timeout']=0.001" "$pre['hooks'][0]['type']='prompt'" \
+  "$pre['hooks'][0]['if']='Bash(never)'" "$pre['matcher']='Never'" "d['hooks']['PreToolUse'].insert(0,{'hooks':[dict($pre['hooks'][0],async_=1)]})"; do
+  broken hook .claude/settings.json "PreToolUse hook altered" "a core hook altered: $how" "edit_json .claude/settings.json \"$how\""
+done
+clean_d; edit_json "$D/.claude/settings.json" 'g=d["hooks"]["PreToolUse"][0]; g["hooks"]=[dict(reversed(list(h.items()))) for h in g["hooks"]]'
+run core "$D" --check; expect 0 "" "a core hook with its keys in another order is the same"
+for f in settings.json settings.local.json; do
+  put="[ -f .claude/$f ] || echo '{}' > .claude/$f; edit_json .claude/$f"
+  broken nohooks ".claude/$f" "switches off the guard" "disableAllHooks in $f" "$put 'd[\"disableAllHooks\"]=True'"
+  for pat in '**/.claude/rules/**' '**/AGENTS.md' '**/*.{txt,m?}' '/home/me/proj/.claude/rules/workflow.md' '**' '!**/x.md' '**/.worktrees/**'; do
+    [ "$f" = settings.json ] || [ "$pat" = '**' ] || continue
+    broken excludes ".claude/$f" "claudeMdExcludes «$pat»" "claudeMdExcludes $pat in $f" "$put 'd[\"claudeMdExcludes\"]=[\"$pat\"]'"
+  done
+done
+clean_d; edit_json "$D/.claude/settings.json" 'd["disableAllHooks"]=False; d["claudeMdExcludes"]=["**/other-app/CLAUDE.md","**/vendor/**","**/other-app/.claude/rules/**","/home/me/mono/{a,b}/CLAUDE.md"]'
+run core "$D" --check; expect 0 "" "claudeMdExcludes on other folders"
+# A CLAUDE.md that hides AGENTS.md from Claude Code (what counts as an import was measured).
+hides() { broken claudemd "$1" "doesn't read AGENTS.md. Add the line «$2»" "$1 holding $3" "printf '%b\n' '$3' > $1"; }
+hides CLAUDE.md @AGENTS.md 'My rules.'
+hides CLAUDE.md @AGENTS.md 'See `@AGENTS.md`\n```\n@AGENTS.md\n```'
+hides CLAUDE.md @AGENTS.md 'Mine <!-- @AGENTS.md -->'
+hides .claude/CLAUDE.md @../AGENTS.md '@AGENTS.md'
+hides CLAUDE.local.md @AGENTS.md 'mine'
+reads() { clean_d; (cd "$D" && eval "$1") || bad "fixture: $1"; run core "$D" --check; expect 0 "" "AGENTS.md still read: $1"; }
+reads "echo 'Read @AGENTS.md.' > CLAUDE.md; echo mine > .claude/CLAUDE.md"
+reads "echo '@../AGENTS.md' > .claude/CLAUDE.md"
+reads "echo '<!-- nothing -->' > CLAUDE.md"
+reads "ln -s AGENTS.md CLAUDE.md"
 broken deny .claude/settings.json "deny entry «Read(./.env)» removed" "a deny entry removed" \
   "edit_json .claude/settings.json 'd[\"permissions\"][\"deny\"].remove(\"Read(./.env)\")'"
 broken server .mcp.json "server «playwright» removed or changed" "a core server changed" \
   "edit_json .mcp.json 'd[\"mcpServers\"][\"playwright\"][\"args\"].append(\"--x\")'"
 broken ignore .gitignore "line «.env» removed" "a .gitignore line removed" "grep -vx '.env' .gitignore > i; mv i .gitignore"
+broken negated .gitignore "«!.env» undoes the core's line «.env»" "a .gitignore line undone" "echo '!.env' >> .gitignore"
+broken negated .gitignore "«!/node_modules» undoes" "…written another way" "echo '!/node_modules' >> .gitignore"
+broken agents AGENTS.md "line pointing to the rules is gone" "the AGENTS.md line inside a comment" \
+  "replace AGENTS.md '> **Workflow' '<!-- old:
+> **Workflow'"
 broken agents AGENTS.md "line pointing to the rules is gone" "the AGENTS.md line removed" \
   "grep -vF '.claude/rules/workflow.md' AGENTS.md > a; mv a AGENTS.md"
 clean_d
@@ -165,6 +201,29 @@ awk '{ printf "%s\r\n", $0 }' "$D/$R" > "$T/crlf" && cp "$T/crlf" "$D/$R"
 run core "$D" --check; expect 0 "" "a CRLF checkout of a core file is the same file"
 rm "$D/.claude/core.lock.json"; run core "$D" --check; expect 2 "missing" "no lock"
 echo '{' > "$D/.claude/core.lock.json"; run core "$D" --check; expect 2 "not valid JSON" "broken lock"
+clean_d
+
+# ── A project's own deny rules in OpenCode's config: translated, or a warning; never an error ──
+own_deny() { edit_json "$1/.claude/settings.json" 'd["permissions"]["deny"] += ["WebFetch(domain:evil.com)","mcp__db__drop","mcp__playwright__browser_click","WebSearch","Bash(make deploy:*)","Read(//etc/x)","Read(keys.json)","NotebookEdit",7]'; }
+own_deny "$D"
+run node "$D/scripts/sync-opencode.mjs"; expect 0 "«WebFetch(domain:evil.com)»" "sync with the project's own deny rules"
+for r in 'Read(//etc/x)' NotebookEdit 7; do
+  cases=$((cases+1)); printf '%s' "$out" | grep -F "⚠ .claude/settings.json deny «$r»" | grep -F "only in Claude Code" >/dev/null || bad "no warning for the deny rule $r"
+done
+cat > "$T/perm.py" <<'PY'
+import json, sys
+p = json.load(open(sys.argv[1] + "/opencode.json"))["permission"]
+assert p["db_drop"] == p["websearch"] == p["playwright_browser_click"] == "deny", p
+assert p["bash"]["make deploy *"] == p["read"]["keys.json"] == p["read"]["*/keys.json"] == p["bash"]["rm -rf /*"] == "deny", p
+assert "webfetch" not in p and "edit" not in p, p
+agent = open(sys.argv[1] + "/.opencode/agents/implementer.md").read()
+assert '"playwright_browser_click": deny' in agent and '"playwright_browser_type": allow' in agent, "an agent's allow undoes the project's deny"
+PY
+run python3 "$T/perm.py" "$D"; expect 0 "" "the project's deny rules in opencode.json"
+run node "$D/scripts/sync-opencode.mjs" --check; expect 0 "⚠" "sync --check with them"
+run core "$D" --check; expect 0 "" "--check with them"
+rm -rf "$T/b1"; cp -R "$B" "$T/b1"; own_deny "$T/b1"
+run node "$T/b1/scripts/sync-opencode.mjs"; expect 1 "The core ships only rules that work in both tools" "sdd-base: a deny rule without translation"
 clean_d
 
 # Checks only sdd-base runs.
@@ -202,13 +261,13 @@ run core "$O" --write; expect 0 "" "fixture: lock of the older core"
 commit "$O" older
 B_keep="$B"; B="$O"; P="$T/old-proj"; derive "$P" legacy; B="$B_keep"
 # The project's own entries, in the files it shares with the core.
-edit_json "$P/.claude/settings.json" 'd["permissions"]["deny"].insert(0,"Bash(make deploy*)"); d["hooks"]["Stop"][0]["hooks"].insert(0,{"type":"command","command":"echo mine"})'
+edit_json "$P/.claude/settings.json" 'd["permissions"]["deny"].insert(0,"Bash(make deploy*)"); d["hooks"]["Stop"][0]["hooks"].insert(0,{"type":"command","command":"echo mine"}); d["hooks"]["PreToolUse"][0]["hooks"][0].update({"async":True,"timeout":1})'
 edit_json "$P/.mcp.json" 'd["mcpServers"]["mine"]={"command":"mine"}'
 echo "mine/" >> "$P/.gitignore"; commit "$P" "own entries"
 W="$P/.worktrees/up"; g "$P" worktree add -q "$W" -b up || bad "fixture: worktree"
 start="$(git -C "$W" rev-parse HEAD)"
 reset_w() { g "$W" reset -q --hard "$start" && g "$W" clean -qfdx; }
-update() { bash "$W/scripts/sdd-update.sh" --from "${1:-$B}" --no-tests; }
+update() { bash "$W/scripts/sdd-update.sh" --from "${1:-$B}" --no-tests ${2:+"$2"}; }
 OLD_ID="$(core "$W" --id)"
 [ "$OLD_ID" != "$ID" ] || bad "fixture: the older core has the same id"
 PROJECT="AGENTS.md sdd.config.json README.md areas/BACKLOG.md areas/legacy/README.md docs/CHECKS.md .claude/agents/mine.md .github/workflows/ci.yml"
@@ -216,6 +275,7 @@ sums() { (cd "$W" && cksum $PROJECT); }
 project_before="$(sums)"
 
 run update; expect 0 "core $OLD_ID → $ID" "update from an older core"
+printf '%s' "$out" | grep -F "replaced an altered PreToolUse hook" >/dev/null || bad "the update doesn't say it replaced the altered hook"
 same "$(core "$W" --id)" "$ID" "after the update the id isn't the base's"
 same "$project_before" "$(sums)" "the update changed a project file"
 run core "$W" --check; expect 0 "" "--check after the update"
@@ -230,6 +290,8 @@ s = json.load(open(w + "/.claude/settings.json"))
 m = json.load(open(w + "/.mcp.json"))["mcpServers"]
 cmds = [h["command"] for g in s["hooks"]["Stop"] for h in g["hooks"]]
 assert "echo mine" in cmds and "python3 old_helper.py" not in cmds, cmds
+base = json.load(open(sys.argv[2] + "/.claude/settings.json"))
+assert s["hooks"]["PreToolUse"] == base["hooks"]["PreToolUse"], s["hooks"]["PreToolUse"]
 deny = s["permissions"]["deny"]
 assert deny[0] == "Bash(make deploy*)" and "Bash(rm -rf ~*)" in deny, deny
 assert list(s) == ["$schema", "permissions", "hooks"], list(s)
@@ -237,8 +299,8 @@ assert m["mine"] == {"command": "mine"} and "@playwright/mcp@0.0.1" not in m["pl
 lines = open(w + "/.gitignore").read().split("\n")
 assert "mine/" in lines and ".DS_Store" in lines, lines
 PY
-run python3 "$T/shared.py" "$W"
-expect 0 "" "shared entries: the core's added or replaced, the old hook gone, the project's kept"
+run python3 "$T/shared.py" "$W" "$B"
+expect 0 "" "shared entries: the core's added or replaced (an altered hook too), the old hook gone, the project's kept"
 commit "$W" updated
 done_snap="$(snap "$W")"
 run update; expect 0 "nothing written" "a second update"
@@ -257,9 +319,9 @@ for f in .claude/settings.json .mcp.json .gitignore AGENTS.md; do
 done
 
 # ── Refusals: exit, and not one byte written ──
-refused() { # <exit> <message> <case> [source]
+refused() { # <exit> <message> <case> [source] [--discard-core-changes]
   local s; s="$(snap "$W")"
-  run update "${4:-$B}"; expect "$1" "$2" "$3"
+  run update "${4:-$B}" "${5:-}"; expect "$1" "$2" "$3"
   same "$s" "$(snap "$W")" "$3: it wrote something"
 }
 # Without its refusal the same update goes through: the case really proves it.
@@ -268,8 +330,11 @@ unguarded() { # <tag> <case> [source]
 }
 reset_w; echo "local" >> "$W/$R"; commit "$W" "local change"
 refused 1 "$R: core file changed here" "a core file changed here"
+refused 1 "scripts/sdd-update.sh --discard-core-changes" "the refusal names the way back"
 same "" "$(git -C "$W" status --porcelain)" "a refused update leaves git status dirty"
 unguarded local "a local core change"
+g "$W" reset -q --hard; g "$W" clean -qfdx
+unguarded refuselocal "a local core change (discarded without asking)"
 reset_w; rm "$W/$R"; commit "$W" "rule deleted"
 refused 1 "core file deleted here" "a core file deleted here"
 reset_w; echo "// mine" > "$W/scripts/verify/claude_e2e.mjs"; commit "$W" "own file"
@@ -282,6 +347,33 @@ reset_w; echo '{' > "$W/.mcp.json"; commit "$W" "broken json"
 refused 1 ".mcp.json: not valid JSON" "a shared file that can't be parsed"
 reset_w; rm "$W/.claude/core.lock.json"; commit "$W" "no lock"
 refused 2 "missing" "a project without a lock"
+
+# --discard-core-changes: committed core changes go (listed, and still in git), project files stay.
+D_FLAG=--discard-core-changes
+discarded() { # <case> <text it lists>…
+  local c="$1" f; shift
+  run update "$B" "$D_FLAG"; expect 0 "local core changes discarded" "$c"
+  for f in "$@"; do cases=$((cases+1)); printf '%s' "$out" | grep -F "  $f" >/dev/null || bad "$c: doesn't list «$f»: ${out:0:400}"; done
+  same "$project_before" "$(sums)" "$c: it changed a project file"
+  cmp -s "$W/$R" "$B/$R" || bad "$c: the rules aren't the source's"
+  run core "$W" --check; expect 0 "$ID" "$c: --check"
+}
+reset_w; echo "local" >> "$W/$R"; rm "$W/.claude/agents/reader.md"; echo "x" >> "$W/.claude/hooks/old_helper.py"; commit "$W" "local changes"
+discarded "discard" "$R: core file changed here" ".claude/agents/reader.md: core file deleted here" ".claude/hooks/old_helper.py: core file changed here"
+[ ! -e "$W/.claude/hooks/old_helper.py" ] || bad "discard: a changed file the new core dropped is still there"
+same "local" "$(git -C "$W" show "HEAD:$R" | tail -1)" "discard: the local change isn't in git any more"
+commit "$W" "discarded"; echo "again" >> "$W/$R"; commit "$W" "changed on the same core"
+discarded "discard on the same core" "$R: core file changed here"
+reset_w; edit_json "$W/.claude/core.lock.json" 'd["files"].pop(".claude/rules/workflow.md")'; echo "local" >> "$W/$R"; commit "$W" "lock and rule edited"
+refused 1 "$D_FLAG" "a hand-edited lock names the way back"
+discarded "discard a hand-edited lock" ".claude/core.lock.json: edited or deleted by hand" "$R: core file changed here"
+reset_w; rm "$W/.claude/core.lock.json"; commit "$W" "lock deleted"
+discarded "discard a deleted lock" ".claude/core.lock.json: edited or deleted by hand"
+reset_w; echo "local" >> "$W/$R"
+refused 1 "uncommitted changes" "discard with an uncommitted core change" "$B" "$D_FLAG"
+reset_w; echo "// mine" > "$W/scripts/verify/claude_e2e.mjs"; commit "$W" "own file"
+refused 1 "has its own file there" "discard with a collision" "$B" "$D_FLAG"
+unguarded collision "a collision"
 reset_w; cp -R "$B" "$T/b3"; rm -f "$T/b3/scripts/_mutant.mjs"; echo "tampered" >> "$T/b3/$R"
 refused 1 "doesn't match its own lock" "a source that fails its own hashes" "$T/b3"
 unguarded sourcehash "a tampered source" "$T/b3"

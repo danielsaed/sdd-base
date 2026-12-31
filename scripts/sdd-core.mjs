@@ -8,6 +8,8 @@
 //   node scripts/sdd-core.mjs --id                  prints the core id
 //   node scripts/sdd-core.mjs --apply <sourceDir>   brings <sourceDir>'s core here
 //                                                   (run it through scripts/sdd-update.sh)
+//       --discard-core-changes   with --apply: committed local changes to core files are
+//                                replaced too, and listed (their commit keeps them)
 //   --root <dir>   the project to act on (default: this script's repo)
 //
 // WHY --apply does everything it can fail on BEFORE the first write: an update that stops
@@ -16,7 +18,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync,
+  chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,8 +44,12 @@ export const CORE_FILES = [
 const AGENTS_LINE = "> **Workflow rules:** [.claude/rules/workflow.md](.claude/rules/workflow.md) (read before any task; Claude Code and OpenCode load it by themselves).";
 const LOCK = ".claude/core.lock.json";
 const SETTINGS = ".claude/settings.json";
+const LOCAL_SETTINGS = ".claude/settings.local.json"; // the user's own; Claude Code merges it over SETTINGS
 const MCP = ".mcp.json";
 const IGNORE = ".gitignore";
+// Measured (Claude Code 2.1.358): with any of these holding text, AGENTS.md is no longer read
+// unless one of them imports it.
+const CLAUDE_MDS = ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"];
 // What a lock may never name as core, whatever the source says: the update would write it.
 const PROJECT_FILES = [
   /^(agents\.md|readme\.md|license|sdd\.config\.json|opencode\.json|\.mcp\.json|\.gitignore)$/,
@@ -88,29 +94,37 @@ const coreId = (lock) => sha(
 ).slice(0, 12);
 
 function readLock(root, who = "") {
-  const bad = (why) => new Refusal(`${who}${LOCK}: ${why}`, 2);
   const buf = readOrNull(path.join(root, LOCK));
-  if (buf === null) throw bad("missing (this project isn't on the locked core)");
+  if (buf === null) throw new Refusal(`${who}${LOCK}: missing (this project isn't on the locked core)`, 2);
+  return parseLock(buf.toString("utf8"), who);
+}
+function parseLock(text, who = "") {
+  const bad = (why) => new Refusal(`${who}${LOCK}: ${why}`, 2);
   let lock;
-  try { lock = JSON.parse(buf.toString("utf8")); } catch (e) { throw bad(`not valid JSON (${e.message})`); }
+  try { lock = JSON.parse(text); } catch (e) { throw bad(`not valid JSON (${e.message})`); }
   const s = lock?.shared;
   if (!(isObject(lock) && isObject(lock.files) && Object.values(lock.files).every((h) => typeof h === "string")
     && typeof lock.core_id === "string" && typeof lock.agents_line === "string" && typeof lock.source === "string"
     && Array.isArray(s?.[SETTINGS]?.deny) && Array.isArray(s[SETTINGS].hooks)
+    && s[SETTINGS].hooks.every((h) => typeof h?.event === "string" && isObject(h.group) && typeof h.hook?.command === "string")
     && isObject(s[MCP]?.servers) && Array.isArray(s[IGNORE]?.lines))) throw bad("not a core lock");
   return lock;
 }
 
 // ── Shared entries: what the core needs inside the project's own files ────────
-const hookKey = (e) => canon([e.event, e.matcher ?? "", e.command]);
+// A hook entry = its event, its group's fields (`matcher`…) and the hook with ALL its fields:
+// `async`, a short `timeout` or an `if` switch the guard off with the command untouched.
+// `hookId` says which entry it is; `canon` of the entry, whether it's the same.
+const hookId = (e) => canon([e.event, e.hook.command]);
+const groupOf = ({ hooks, ...rest }) => { if (!rest.matcher) delete rest.matcher; return rest; };
 function listHooks(settings) {
   const out = [];
   const hooks = settings.hooks ?? {};
   if (!isObject(hooks)) throw new Refusal(`${SETTINGS}: «hooks» is not an object`);
   for (const [event, groups] of Object.entries(hooks)) {
     if (!Array.isArray(groups)) throw new Refusal(`${SETTINGS}: «hooks.${event}» is not a list`);
-    for (const g of groups) for (const h of g?.hooks ?? []) {
-      if (typeof h?.command === "string") out.push({ event, ...(g.matcher ? { matcher: g.matcher } : {}), command: h.command, hook: h });
+    for (const g of groups) for (const h of Array.isArray(g?.hooks) ? g.hooks : []) {
+      if (typeof h?.command === "string") out.push({ event, group: groupOf(g), hook: h });
     }
   }
   return out;
@@ -130,10 +144,61 @@ const linesOf = (text) => text.split("\n").map((l) => l.trimEnd()).filter((l) =>
 function computeShared(root) {
   const settings = readJson(root, SETTINGS).value;
   return {
-    [SETTINGS]: { deny: denyOf(settings), hooks: listHooks(settings).map(({ hook, ...e }) => e) },
+    [SETTINGS]: { deny: denyOf(settings), hooks: listHooks(settings) },
     [MCP]: { servers: serversOf(readJson(root, MCP).value) },
     [IGNORE]: { lines: [...new Set(linesOf(readOrNull(path.join(root, IGNORE))?.toString("utf8") ?? ""))] },
   };
+}
+
+// ── What would switch the rules off with every core file and entry in place ───
+const END = "(?![\\s\\S])";
+const COMMENT = new RegExp(`<!--[\\s\\S]*?(?:-->|${END})`, "g");
+const CODE = new RegExp(`^ {0,3}(\`{3,}|~{3,})[^\\n]*\\n[\\s\\S]*?(?:^ {0,3}\\1[\`~]*[ \\t]*$|${END})|\`[^\`\\n]*\``, "gm");
+// A Markdown text without its code and HTML comments: there, neither an `@import` nor the
+// rules line counts.
+const prose = (text) => text.replace(CODE, "").replace(COMMENT, "");
+const readText = (root, f) => readOrNull(path.join(root, f))?.toString("utf8") ?? "";
+const hasAgentsLine = (root, line) => prose(readText(root, "AGENTS.md")).split("\n").some((l) => l.trimEnd() === line);
+
+// The CLAUDE.md files that hide AGENTS.md from Claude Code; [] if one of them imports it.
+// Only a direct import on its own or between spaces is recognized (the remedy says that one).
+function hidingClaudeMd(root) {
+  const real = (f) => { try { return realpathSync(path.join(root, f)); } catch { return null; } };
+  const found = CLAUDE_MDS.filter((f) => readText(root, f).replace(COMMENT, "").trim());
+  const imports = (f) => [...prose(readText(root, f)).matchAll(/(?:^|\s)@(\S+)/g)]
+    .some((m) => path.posix.join(path.posix.dirname(f), m[1].replace(/[.,;:!?]+$/, "")) === "AGENTS.md");
+  return found.some((f) => real(f) === real("AGENTS.md") || imports(f)) ? [] : found;
+}
+
+const globPart = (p, name) => {
+  const re = p.replace(/\[[^\]]+\]|[*?]|[^\w]/g, (c) => (c === "*" ? ".*" : c === "?" ? "." : c.length > 1 ? c : `\\${c}`));
+  return new RegExp(`^${re}$`, "i").test(name);
+};
+const globParts = (p, t) => (!p.length ? !t.length
+  : p[0] === "**" ? globParts(p.slice(1), t) || (t.length > 0 && globParts(p, t.slice(1)))
+    : t.length > 0 && globPart(p[0], t[0]) && globParts(p.slice(1), t.slice(1)));
+// Could this `claudeMdExcludes` pattern drop `f`? Claude Code matches it against the absolute
+// path, which changes with each machine, so when in doubt it does: a pattern that starts with
+// `**/` is tried on this folder and on a feature folder; any other one, on any parent folder;
+// syntax not read here (negation, extglob, escapes) counts as a match.
+function mayExclude(root, pattern, f) {
+  if (typeof pattern !== "string" || /[!\\]|[@+*?]\(|\.\./.test(pattern)) return true;
+  let all = [pattern];
+  const inner = /\{([^{}]*)\}/; // the innermost braces first: all the items have the same ones left
+  while (inner.test(all[0])) {
+    all = all.flatMap((p) => {
+      const m = p.match(inner);
+      return m[1].split(",").map((x) => p.slice(0, m.index) + x + p.slice(m.index + m[0].length));
+    });
+    if (all.length > 500) return true;
+  }
+  const target = f.split("/"), split = (p) => p.split(/[\\/]/).filter(Boolean);
+  const homes = [root, realpathSync(root), "/-/.worktrees/-"].map(split);
+  try {
+    return all.map(split).some((p) => (p[0] === "**"
+      ? homes.some((h) => globParts(p, [...h, ...target]))
+      : p.some((_, k) => globParts(p.slice(k), target))));
+  } catch { return true; } // a `[…]` that isn't a valid class
 }
 
 // ── "Am I sdd-base?": sdd_config.py is the only one who answers ───────────────
@@ -160,9 +225,23 @@ function check(root) {
   attempt(() => {
     const settings = readJson(root, SETTINGS).value;
     const deny = new Set(denyOf(settings));
-    const hooks = new Set(listHooks(settings).map(hookKey));
+    const hooks = listHooks(settings);
+    const core = new Set(shared[SETTINGS].hooks.map(canon));
     for (const d of shared[SETTINGS].deny) if (!deny.has(d)) bad.push(`${SETTINGS}: deny entry «${d}» removed`); // [m:deny]
-    for (const h of shared[SETTINGS].hooks) if (!hooks.has(hookKey(h))) bad.push(`${SETTINGS}: ${h.event} hook removed or changed: ${h.command}`); // [m:hook]
+    for (const h of shared[SETTINGS].hooks) {
+      // An altered copy next to the good one counts too: Claude Code runs a repeated command once.
+      const same = hooks.filter((x) => hookId(x) === hookId(h)).map(canon);
+      if (!same.includes(canon(h)) || same.some((x) => !core.has(x))) bad.push(`${SETTINGS}: ${h.event} hook ${same.length ? "altered (all its fields are the core's)" : "removed"}: ${h.hook.command}`); // [m:hook]
+    }
+  });
+  for (const f of [SETTINGS, LOCAL_SETTINGS]) attempt(() => {
+    const s = readJson(root, f).value;
+    if (s.disableAllHooks) bad.push(`${f}: «disableAllHooks» switches off the guard, the reminder and the closeout. Remove it.`); // [m:nohooks]
+    const kept = [...Object.keys(lock.files).filter((x) => x.startsWith(".claude/rules/")), "AGENTS.md"];
+    for (const p of [s.claudeMdExcludes ?? []].flat()) {
+      const hit = kept.find((x) => mayExclude(root, p, x));
+      if (hit) bad.push(`${f}: claudeMdExcludes «${p}» can keep Claude Code from loading ${hit}. Name only the files to exclude, starting with **/ (e.g. **/other-app/CLAUDE.md).`); // [m:excludes]
+    }
   });
   attempt(() => {
     const servers = serversOf(readJson(root, MCP).value);
@@ -170,10 +249,15 @@ function check(root) {
       if (canon(servers[name] ?? null) !== canon(value)) bad.push(`${MCP}: server «${name}» removed or changed`); // [m:server]
     }
   });
-  const lines = new Set(linesOf(readOrNull(path.join(root, IGNORE))?.toString("utf8") ?? ""));
-  for (const l of shared[IGNORE].lines) if (!lines.has(l)) bad.push(`${IGNORE}: line «${l}» removed`); // [m:ignore]
-  const agents = (readOrNull(path.join(root, "AGENTS.md"))?.toString("utf8") ?? "").split("\n").map((l) => l.trimEnd());
-  if (!agents.includes(lock.agents_line)) bad.push(`AGENTS.md: the line pointing to the rules is gone. Put back:\n    ${lock.agents_line}`); // [m:agents]
+  const lines = linesOf(readText(root, IGNORE));
+  const bare = (l) => l.replace(/^(\*\*)?\//, "").replace(/\/$/, "");
+  for (const l of shared[IGNORE].lines) {
+    const undone = lines.slice(lines.lastIndexOf(l) + 1).find((x) => x.startsWith("!") && bare(x.slice(1)) === bare(l));
+    if (!lines.includes(l)) bad.push(`${IGNORE}: line «${l}» removed`); // [m:ignore]
+    else if (undone) bad.push(`${IGNORE}: «${undone}» undoes the core's line «${l}». Remove it.`); // [m:negated]
+  }
+  if (!hasAgentsLine(root, lock.agents_line)) bad.push(`AGENTS.md: the line pointing to the rules is gone (inside a comment or code it doesn't count). Put back:\n    ${lock.agents_line}`); // [m:agents]
+  for (const f of hidingClaudeMd(root)) bad.push(`${f}: with it, Claude Code doesn't read AGENTS.md. Add the line «@${path.posix.relative(path.posix.dirname(f), "AGENTS.md")}» to it, or move its content to AGENTS.md and delete it.`); // [m:claudemd]
 
   // sdd-base also checks that the lock is current and the core holds nothing per-project.
   if (isBase(root)) {
@@ -187,8 +271,9 @@ function check(root) {
     }
   }
   if (bad.length) {
-    console.error(bad.map((b) => `✗ ${b}`).join("\n"));
-    console.error(`\n${bad.length} problem(s). The core is changed in ${lock.source} and brought with scripts/sdd-update.sh.`);
+    const lines = [...new Set(bad)]; // a file read for two checks can fail twice with the same error
+    console.error(lines.map((b) => `✗ ${b}`).join("\n"));
+    console.error(`\n${lines.length} problem(s). The core is changed in ${lock.source} and brought with scripts/sdd-update.sh.`);
     return 1;
   }
   console.log(`✓ core ${lock.core_id}: ${Object.keys(lock.files).length} files and the shared entries are in place.`);
@@ -246,37 +331,37 @@ function checkRegular(root, f) {
 const dump = (value, was) => `${was?.startsWith("\uFEFF") ? "\uFEFF" : ""}${JSON.stringify(value, null, 2)}${was === null || was.endsWith("\n") ? "\n" : ""}`;
 
 // New content of the three shared files (only those that change) and what changed.
-function planShared(root, src, old, next) {
+function planShared(root, old, next) {
   const out = [], notes = [];
   const want = next.shared;
 
   const settings = readJson(root, SETTINGS);
   const s = structuredClone(settings.value);
   let changed = false;
-  // Hooks the old core required and the new one doesn't: left behind, they'd point to a
-  // deleted script, python exits 2 and every tool gets blocked.
-  const wanted = new Set(want[SETTINGS].hooks.map(hookKey));
-  const dropped = new Set(old.shared[SETTINGS].hooks.map(hookKey).filter((k) => !wanted.has(k)));
+  // Out: every entry of a core hook (the old core's or the new one's) that isn't exactly the
+  // new core's. An altered one is replaced; one the new core dropped, left behind, would point
+  // to a deleted script: python exits 2 and every tool gets blocked.
+  const wanted = new Map(want[SETTINGS].hooks.map((h) => [canon(h), h]));
+  const wantedIds = new Set(want[SETTINGS].hooks.map(hookId));
+  const coreIds = new Set([...old.shared[SETTINGS].hooks, ...want[SETTINGS].hooks].map(hookId));
   for (const e of listHooks(s)) {
-    if (!dropped.has(hookKey(e))) continue;
+    if (!coreIds.has(hookId(e)) || wanted.has(canon(e))) continue;
     const groups = s.hooks[e.event];
-    const group = groups.find((g) => g.hooks?.includes(e.hook));
+    const group = groups.find((g) => g?.hooks?.includes(e.hook));
     group.hooks.splice(group.hooks.indexOf(e.hook), 1);
     if (!group.hooks.length) groups.splice(groups.indexOf(group), 1);
     if (!groups.length) delete s.hooks[e.event];
-    notes.push(`${SETTINGS}: removed ${e.event} hook ${e.command}`);
+    notes.push(`${SETTINGS}: ${wantedIds.has(hookId(e)) ? "replaced an altered" : "removed"} ${e.event} hook ${e.hook.command}`);
     changed = true;
   }
-  const have = new Set(listHooks(s).map(hookKey));
-  const theirs = listHooks(readJson(src, SETTINGS).value);
-  for (const h of want[SETTINGS].hooks) {
-    if (have.has(hookKey(h))) continue;
-    const hook = theirs.find((t) => hookKey(t) === hookKey(h))?.hook ?? { type: "command", command: h.command };
+  const have = new Set(listHooks(s).map(canon));
+  for (const [key, h] of wanted) {
+    if (have.has(key)) continue;
     const groups = ((s.hooks ??= {})[h.event] ??= []);
-    const group = groups.find((g) => (g.matcher ?? "") === (h.matcher ?? ""));
-    if (group) (group.hooks ??= []).push(hook);
-    else groups.push({ ...(h.matcher ? { matcher: h.matcher } : {}), hooks: [hook] });
-    notes.push(`${SETTINGS}: added ${h.event} hook ${h.command}`);
+    const group = groups.find((g) => Array.isArray(g?.hooks) && canon(groupOf(g)) === canon(h.group));
+    if (group) group.hooks.push(structuredClone(h.hook));
+    else groups.push({ ...h.group, hooks: [structuredClone(h.hook)] });
+    notes.push(`${SETTINGS}: added ${h.event} hook ${h.hook.command}`);
     changed = true;
   }
   const deny = new Set(denyOf(s));
@@ -310,8 +395,31 @@ function planShared(root, src, old, next) {
   return { out, notes };
 }
 
+const WAY_BACK = "To take the source's version (git keeps yours): scripts/sdd-update.sh --discard-core-changes";
+// The project's lock. With `discard`, one edited or deleted by hand is replaced like any other
+// core file; what the core owns here comes then from the last good one in git, never from the
+// broken one: a file missing in it would pass for the project's.
+function ownLock(root, discard) {
+  let why;
+  try {
+    const lock = readLock(root);
+    if (coreId(lock) === lock.core_id) return { old: lock, edited: false };
+    why = new Refusal(`${LOCK} was edited by hand (core_id doesn't match).\n${WAY_BACK}`);
+  } catch (e) {
+    if (!(e instanceof Refusal)) throw e;
+    why = e;
+  }
+  for (const rev of discard ? git(root, "log", "--format=%H", "--", LOCK).split("\n").filter(Boolean) : []) {
+    try {
+      const lock = parseLock(git(root, "show", `${rev}:${LOCK}`));
+      if (coreId(lock) === lock.core_id) return { old: lock, edited: true };
+    } catch { /* deleted or broken in that commit: an older one */ }
+  }
+  throw why;
+}
+
 // Everything that can refuse the update. Writes nothing.
-function preflight(root, src) {
+function preflight(root, src, discard) {
   checkTarget(root);
   if (statSync(src).ino === statSync(root).ino) throw new Refusal("the source is this same folder.");
 
@@ -321,29 +429,30 @@ function preflight(root, src) {
     checkPath(src, f);
     if (fileHash(src, f) !== h) throw new Refusal(`source: ${f} doesn't match its own lock (stale --write or a changed copy).`); // [m:sourcehash]
   }
-  const old = readLock(root);
-  if (coreId(old) !== old.core_id) throw new Refusal(`${LOCK} was edited by hand (core_id doesn't match): restore it with git.`);
+  const { old, edited } = ownLock(root, discard);
 
-  const writes = [], deletes = [], local = [];
+  const writes = [], deletes = [], local = [], collisions = [];
+  if (edited) local.push(`${LOCK}: edited or deleted by hand here`);
   for (const f of [...new Set([...Object.keys(old.files), ...Object.keys(next.files)])].sort()) {
     checkPath(root, f);
     const have = fileHash(root, f);
     const was = Object.hasOwn(old.files, f) ? old.files[f] : null;
     const will = Object.hasOwn(next.files, f) ? next.files[f] : null;
     if (was !== null && have !== was && have !== will) local.push(`${f}: core file ${have === null ? "deleted" : "changed"} here`); // [m:local]
-    else if (was === null && have !== null && have !== will) local.push(`${f}: the new core adds it and this project has its own file there`); // [m:collision]
+    else if (was === null && have !== null && have !== will) collisions.push(`${f}: the new core adds it and this project has its own file there`); // [m:collision]
     if (will === null) { if (have !== null) deletes.push(f); continue; }
     const mode = statSync(path.join(src, f)).mode & 0o111 ? 0o755 : 0o644;
     const execNow = have !== null && Boolean(statSync(path.join(root, f)).mode & 0o111);
     if (have !== will || execNow !== (mode === 0o755)) writes.push({ f, data: readFileSync(path.join(src, f)), mode, core: true });
   }
-  if (local.length) throw new Refusal(`${local.join("\n  ")}\nUndo the local change (git), or move it: a different rule goes in AGENTS.md «Exceptions».`);
+  if (collisions.length) throw new Refusal(`${collisions.join("\n  ")}\nMove or rename the project's file first.`);
+  if (local.length && !discard) throw new Refusal(`${local.join("\n  ")}\nA different rule for this project goes in AGENTS.md «Exceptions»; a change for every project, in ${next.source}.\n${WAY_BACK}`); // [m:refuselocal]
 
-  for (const f of [SETTINGS, MCP, IGNORE]) checkRegular(root, f);
-  const shared = planShared(root, src, old, next);
+  for (const f of [SETTINGS, MCP, IGNORE, LOCK]) checkRegular(root, f);
+  const shared = planShared(root, old, next);
   writes.push(...shared.out);
   const lockData = readFileSync(path.join(src, LOCK));
-  if (!lockData.equals(readFileSync(path.join(root, LOCK)))) writes.push({ f: LOCK, data: lockData });
+  if (!readOrNull(path.join(root, LOCK))?.equals(lockData)) writes.push({ f: LOCK, data: lockData });
 
   // Uncommitted work in anything touched here (or by the sync that follows) would be lost.
   const touched = [...Object.keys(old.files), ...Object.keys(next.files), LOCK, SETTINGS, MCP, IGNORE, "opencode.json", ".opencode/agents"];
@@ -355,11 +464,11 @@ function preflight(root, src) {
     if (statOrNull(path.join(root, f))) throw new Refusal(`${f}: git doesn't track it, so the update couldn't be undone. Commit it first.`);
     if (spawnSync("git", ["-C", root, "check-ignore", "-q", "--", f]).status === 0) throw new Refusal(`${f}: .gitignore would keep it out of the commit.`);
   }
-  return { old, next, writes, deletes, notes: shared.notes, tracked };
+  return { old, next, writes, deletes, notes: shared.notes, discarded: local, tracked };
 }
 
-function apply(root, src) {
-  const plan = preflight(root, src);
+function apply(root, src, discard) {
+  const plan = preflight(root, src, discard);
   const { old, next, writes, deletes, tracked } = plan;
   const done = [];
   let tmp = null;
@@ -401,8 +510,11 @@ function apply(root, src) {
   for (const [title, list] of [["updated", updated], ["added", added], ["removed", deletes], ["shared entries", plan.notes]]) {
     if (list.length) console.log(`${title} (${list.length}):\n${list.map((x) => `  ${x}`).join("\n")}`);
   }
-  const agents = (readOrNull(path.join(root, "AGENTS.md"))?.toString("utf8") ?? "").split("\n").map((l) => l.trimEnd());
-  if (old.agents_line !== next.agents_line || !agents.includes(next.agents_line)) {
+  if (plan.discarded.length) {
+    console.log(`local core changes discarded (${plan.discarded.length}):\n${plan.discarded.map((x) => `  ${x}`).join("\n")}`);
+    console.log(`  still in git: git show ${git(root, "rev-parse", "--short", "HEAD").trim()}:<file>`);
+  }
+  if (old.agents_line !== next.agents_line || !hasAgentsLine(root, next.agents_line)) {
     console.log(`⚠ AGENTS.md is yours, so put this line in it (replacing the old one):\n${next.agents_line}`);
   }
   return 0;
@@ -410,19 +522,20 @@ function apply(root, src) {
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
 function main(argv) {
-  const usage = "usage: node scripts/sdd-core.mjs --check | --write | --id | --apply <sourceDir> [--root DIR]";
-  let root = path.join(HERE, ".."), cmd = null, src = null;
+  const usage = "usage: node scripts/sdd-core.mjs --check | --write | --id | --apply <sourceDir> [--discard-core-changes] [--root DIR]";
+  let root = path.join(HERE, ".."), cmd = null, src = null, discard = false;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--root" && argv[i + 1]) root = argv[++i];
     else if (!cmd && ["--check", "--write", "--id"].includes(argv[i])) cmd = argv[i];
     else if (!cmd && argv[i] === "--apply" && argv[i + 1]) { cmd = argv[i]; src = path.resolve(argv[++i]); }
+    else if (cmd === "--apply" && argv[i] === "--discard-core-changes") discard = true;
     else throw new Refusal(usage, 2);
   }
   root = path.resolve(root);
   if (cmd === "--check") return check(root);
   if (cmd === "--write") return write(root);
   if (cmd === "--id") { console.log(readLock(root).core_id); return 0; }
-  if (cmd === "--apply") return apply(root, src);
+  if (cmd === "--apply") return apply(root, src, discard);
   throw new Refusal(usage, 2);
 }
 

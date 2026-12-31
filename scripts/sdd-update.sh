@@ -3,11 +3,14 @@
 #
 #   scripts/sdd-update.sh                        from the lock's `source` on GitHub
 #   scripts/sdd-update.sh --from <dir|git-url>   from another place (tests, a fork)
+#   --discard-core-changes                       replace too the core files changed here (in a
+#                                                commit, which keeps them) and list them
 #   --no-tests                                   don't run the sync and self-tests after
 #
 # Run it in a feature folder (scripts/worktree.sh) and end in a normal PR. It replaces core
 # files and adds missing shared entries; it never writes a project file, and writes nothing
-# if a core file was changed here or a file it would write has uncommitted changes.
+# if a core file was changed here (unless --discard-core-changes), a new one collides with the
+# project's, or a file it would write has uncommitted changes.
 #
 # WHY the source is only the lock's or an explicit --from: what it downloads is code that
 # runs on this machine. The work is done by the SOURCE's sdd-core.mjs, so a fix to the
@@ -17,11 +20,12 @@ set -euo pipefail
 # The whole body is a function called on the last line: the update replaces this file.
 main() {
   here="$(cd "$(dirname "$0")/.." && pwd -P)"
-  from=""; tests=1; tmp=""
-  usage="usage: scripts/sdd-update.sh [--from <dir|git-url>] [--no-tests]"
+  from=""; tests=1; discard=""; tmp=""
+  usage="usage: scripts/sdd-update.sh [--from <dir|git-url>] [--discard-core-changes] [--no-tests]"
   while [ $# -gt 0 ]; do
     case "$1" in
       --from) [ -n "${2:-}" ] || { echo "$usage"; exit 2; }; from="$2"; shift 2 ;;
+      --discard-core-changes) discard="$1"; shift ;;
       --no-tests) tests=0; shift ;;
       *) echo "$usage"; exit 2 ;;
     esac
@@ -42,7 +46,7 @@ main() {
 s = json.load(open(sys.argv[1], encoding="utf-8"))["source"]
 assert re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", s), s
 print(s)' "$here/.claude/core.lock.json" 2>/dev/null)" \
-      || { echo "✗ .claude/core.lock.json: missing or without a valid «source» (owner/repo)"; exit 1; }
+      || { echo "✗ .claude/core.lock.json: missing or without a valid «source» (owner/repo): give the source with --from"; exit 1; }
     from="https://github.com/$source"
   fi
   if [ -d "$from" ]; then
@@ -56,7 +60,7 @@ print(s)' "$here/.claude/core.lock.json" 2>/dev/null)" \
   fi
   [ -f "$src/scripts/sdd-core.mjs" ] || { echo "✗ $from has no scripts/sdd-core.mjs: not a source of the core"; exit 1; }
 
-  node "$src/scripts/sdd-core.mjs" --apply "$src" --root "$here" || exit $?
+  node "$src/scripts/sdd-core.mjs" --apply "$src" --root "$here" ${discard:+"$discard"} || exit $?
   if [ "$tests" = 0 ]; then echo "· --no-tests: sync and self-tests not run."; return 0; fi
 
   cd "$here"
