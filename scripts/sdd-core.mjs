@@ -89,8 +89,9 @@ function readJson(root, f) {
   return { value, text };
 }
 
+// `source` too: sdd-update.sh downloads from it and runs what it gets.
 const coreId = (lock) => sha(
-  Object.keys(lock.files).sort().map((f) => `${f} ${lock.files[f]}\n`).join("") + canon(lock.shared) + lock.agents_line,
+  `${lock.source}\n` + Object.keys(lock.files).sort().map((f) => `${f} ${lock.files[f]}\n`).join("") + canon(lock.shared) + lock.agents_line,
 ).slice(0, 12);
 
 function readLock(root, who = "") {

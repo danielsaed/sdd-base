@@ -153,6 +153,8 @@ broken changed "$R" "core file changed" "a rule edited" "echo 'no more rules' >>
 broken missing "$R" "core file missing" "a rule deleted" "rm $R"
 broken coreid core.lock.json "edited by hand" "the lock edited by hand" \
   "edit_json .claude/core.lock.json 'd[\"files\"].pop(\".claude/rules/workflow.md\")'"
+broken coreid core.lock.json "edited by hand" "the lock's source changed" \
+  "edit_json .claude/core.lock.json 'd[\"source\"]=\"someone/else\"'"
 broken hook .claude/settings.json "PreToolUse hook removed" "a hook deleted" "edit_json .claude/settings.json 'd[\"hooks\"].pop(\"PreToolUse\")'"
 # With the command untouched, any other field can switch the guard off.
 pre="d['hooks']['PreToolUse'][0]"
