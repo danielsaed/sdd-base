@@ -6,23 +6,41 @@ skipped (delegating, asking for the OK, closing docs). This re-injects the step 
 spec is at and what gets forgotten most. It goes into the context of EVERY message, so
 it's short (<= 600 characters with 1 open spec + 1 pending PR, measured by
 scripts/test-hooks.sh): the rest of the rules live in the skill `sdd` and areas/README.md.
-State lines (spec + step, PR to merge, docs mode, main checkout off the main branch, dirty
-main) are never trimmed.
+State lines (not bootstrapped, spec + step, PR to merge, docs mode, main checkout off the
+main branch, dirty main) are never trimmed.
 """
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
-from sdd_state import (KEEP_DONE, MAIN_BRANCH, MAX_AREAS, STEPS, areas, closed_unmerged_branches,  # noqa: E402
+import sdd_config  # noqa: E402
+from sdd_state import (KEEP_DONE, MAIN_BRANCH, MAX_AREAS, ROOT, STEPS, areas, closed_unmerged_branches,  # noqa: E402
                        crowded_done, current_step, git, main_checkout, open_specs, split_name)
+
+
+def not_bootstrapped():
+    """A project made from the template whose AGENTS.md is still missing or has placeholders.
+    sdd-base IS the template, so never there."""
+    if sdd_config.is_base(ROOT):
+        return False
+    try:
+        todo = "TO" "DO"  # in two halves: sdd-core.mjs rejects placeholders in core files
+        with open(os.path.join(ROOT, "AGENTS.md"), encoding="utf-8", errors="replace") as f:
+            return bool(re.search(f"{todo}:|`{todo}`", f.read()))
+    except OSError:
+        return True
+
 
 try:
     json.load(sys.stdin)
 except Exception:
     pass
 
-lines = ["[SDD reminder — rules in skill `sdd` and areas/README.md]"]
+lines = ["[SDD reminder — skill `sdd`]"]
+if not_bootstrapped():
+    lines.append("· ⚠ Not bootstrapped (TODOs in AGENTS.md): run skill bootstrap.")
 specs = open_specs()
 if specs:
     for sid, where, checks, branch in specs:
@@ -60,7 +78,7 @@ if main_dir:
 if git("branch", "--show-current") == MAIN_BRANCH and git("status", "--porcelain"):
     lines.append(f"· ⚠ Uncommitted changes on {MAIN_BRANCH}: use a feat/<area>-<slug> or docs/<topic> branch + PR.")
 lines += [
-    "· Delegate; OK needed for spec, shared changes and merge; chain background waits in ONE process; big outputs → an agent.",
-    "· End every answer with «Status» (Running · Pending · Need from you, self-contained).",
+    "· Delegate; OK for spec, shared changes, merge; ONE background wait; big outputs → agent.",
+    "· End with «Status» (Running · Pending · Need from you, self-contained).",
 ]
 print("\n".join(lines))

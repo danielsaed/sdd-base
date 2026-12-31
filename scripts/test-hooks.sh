@@ -5,7 +5,8 @@
 #
 # Everything except the guard runs in a THROWAWAY git repo built from this working tree
 # (uncommitted changes included), so feature folders, branches and commits never touch
-# the real checkout.
+# the real checkout. It also runs inside projects made from the template, so what is the
+# project's (areas, specs, HISTORY, sdd.config.json, AGENTS.md, remote) is replaced there.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 fails=0
@@ -23,6 +24,13 @@ export GIT_COMMITTER_NAME=selftest GIT_COMMITTER_EMAIL=selftest@example.com
 export CLAUDE_PROJECT_DIR="$T" SDD_MAIN_BRANCH=main
 g() { git -C "$1" "${@:2}" >/dev/null 2>&1; }
 g "$T" init -q && g "$T" symbolic-ref HEAD refs/heads/main
+# Hermetic: the project's areas, specs, history, settings and facts don't decide any result.
+find "$T/areas" -mindepth 1 -maxdepth 1 -type d ! -name _template ! -name workflow -exec rm -rf {} +
+find "$T/areas/workflow" -mindepth 1 -maxdepth 1 ! -name README.md -exec rm -rf {} +
+printf '# History\n' > "$T/areas/HISTORY.md"
+echo '{}' > "$T/sdd.config.json"
+todo="TO""DO"   # in two halves: sdd-core.mjs rejects placeholders in core files
+printf '# Sample project\n\n## What it is\n%s: one paragraph.\n' "$todo" > "$T/AGENTS.md"
 mkdir -p "$T/areas/data" "$T/areas/data-sync"   # two areas, one prefix of the other
 cp "$T/areas/_template/README.md" "$T/areas/data/README.md"; cp "$T/areas/_template/README.md" "$T/areas/data-sync/README.md"
 g "$T" add -A && g "$T" commit -qm base || bad "can't build the throwaway repo"
@@ -36,8 +44,19 @@ close() { local err; err=$(cd "$T" && echo "$2" | python3 "$H/closeout.py" 2>&1 
   [ -z "${4:-}" ] || echo "$err" | grep -qF -- "$4" || bad "closeout: $3 → the notice doesn't say «$4»"; }
 wt() { (cd "$T" && bash scripts/worktree.sh "$@" 2>&1); }
 
+# ── reminder: «not bootstrapped» (a TODO in AGENTS.md, or none at all), never in sdd-base ──
+notice() { remind | grep -qF "Not bootstrapped"; }
+notice || bad "no remote + AGENTS.md with a placeholder: the reminder doesn't say it isn't bootstrapped"
+printf '# Sample\n\nRun: `%s`\n' "$todo" > "$T/AGENTS.md"; notice || bad "a backticked placeholder doesn't count as not bootstrapped"
+rm "$T/AGENTS.md"; notice || bad "no AGENTS.md doesn't count as not bootstrapped"
+printf '# Sample\n' > "$T/AGENTS.md"; notice && bad "AGENTS.md without TODOs: the notice is still there"
+g "$T" checkout -q -- AGENTS.md
+g "$T" remote add origin https://github.com/danielsaed/sdd-base
+notice && bad "sdd-base (the template itself) is told to bootstrap"
+g "$T" remote remove origin
+
 # ── worktree.sh: <area>-<slug>, stable port, unknown area rejected, docs mode ──
-base=$(sed -n 's/^BASE_PORT=\([0-9]*\).*/\1/p' scripts/worktree.sh)
+base=$(python3 "$H/sdd_config.py" get worktree.base_port)
 port() { echo $((base + $(printf '%s' "$1" | cksum | cut -d' ' -f1) % 100)); }
 out=$(wt workflow-demo) || bad "worktree.sh workflow-demo failed: $out"
 [ "$(git -C "$WT/workflow-demo" branch --show-current 2>/dev/null)" = feat/workflow-demo ] || bad "workflow-demo isn't on feat/workflow-demo"
@@ -77,6 +96,8 @@ remind | grep -qF "Main checkout on «" && bad "reminder warns about the main ch
 g "$T" switch -q -c other-branch
 remind | grep -qF "Main checkout on «other-branch»" || bad "reminder doesn't warn about the main checkout off main"
 len2=$(remind | length); [ "$len2" -le $MAX ] || bad "reminder with 1 open spec + 1 pending PR + main checkout off main: $len2 characters (cap $MAX)"
+notice || bad "the cap was measured without the «not bootstrapped» line"
+echo "· same + main checkout off main + «not bootstrapped»: $len2 characters (cap $MAX)"
 (cd "$D" && echo '{}' | CLAUDE_PROJECT_DIR="$D" python3 "$H/reminder.py") | grep -qF "Main checkout on «other-branch»" \
   || bad "from a worktree, the reminder doesn't warn about the main checkout off main"
 sed 's/^\( *\)if on != MAIN_BRANCH:  # mutation: main-off$/\1if False:/' "$H/reminder.py" > "$H/reminder-mutant.py"
@@ -126,5 +147,38 @@ tail -1 "$H/reminder.py" >> "$H/reminder-mutant.py"
 nmut=$((cd "$T" && echo '{}' | python3 "$H/reminder-mutant.py") | length)
 [ "$nmut" -gt "$MAX" ] || bad "mutation «length»: a reminder past the cap isn't caught by the >$MAX check (got $nmut)"
 rm -f "$H/reminder-mutant.py"
+
+# ── sdd.config.json drives the scripts: every value changed, so no default can pass ──
+g "$T" switch -q -c trunk
+mkdir -p "$T/areas/only-trunk"; cp "$T/areas/_template/README.md" "$T/areas/only-trunk/README.md"   # an area only trunk has
+g "$T" add areas/only-trunk; g "$T" commit -qm trunk; g "$T" switch -q main
+mkdir -p "$T/conf" "$T/deps" "$T/node_modules"
+echo K=1 > "$T/conf/local.env"; echo K=1 > "$T/.env"; echo d > "$T/deps/d"; echo n > "$T/node_modules/n"
+cat > "$T/sdd.config.json" <<'JSON'
+{ "main_branch": "trunk",
+  "worktree": { "shared_files": ["conf/local.env"], "dep_dirs": ["deps"], "base_port": 5200 },
+  "baseline": { "command": "echo \"ran in $1\" > ran.txt" } }
+JSON
+script() { (cd "$T" && env -u SDD_MAIN_BRANCH bash "scripts/$1" "${@:2}" 2>&1); }
+base=5200; C="$WT/only-trunk-x"
+out=$(script worktree.sh only-trunk-x) || bad "config: worktree.sh failed: $out"
+[ -f "$C/areas/only-trunk/README.md" ] || bad "config main_branch: the folder didn't start from trunk"
+[ "$(cat "$C/.port" 2>/dev/null)" = "$(port only-trunk-x)" ] || bad "config base_port: port $(cat "$C/.port" 2>/dev/null)"
+[ -L "$C/conf/local.env" ] && [ "$(cat "$C/conf/local.env")" = K=1 ] || bad "config shared_files: conf/local.env isn't linked"
+[ -e "$C/.env" ] && bad "config shared_files: the default .env was still linked"
+[ -f "$C/deps/d" ] || bad "config dep_dirs: deps wasn't cloned"
+[ -e "$C/node_modules" ] && bad "config dep_dirs: the default node_modules was still cloned"
+out=$(script baseline.sh) || bad "config: baseline.sh failed: $out"
+BL=$(echo "$out" | sed -n 's/^· baseline of trunk .*→ //p')
+[ -n "$BL" ] || bad "config main_branch: the baseline isn't of trunk ($out)"
+[ "$(cat "$BL/ran.txt" 2>/dev/null)" = "ran in $BL" ] || bad "config baseline.command didn't run in the baseline folder"
+[ -L "$BL/conf/local.env" ] && [ -f "$BL/deps/d" ] || bad "config: the baseline lacks the shared file or the dependency folder"
+script baseline.sh --rm >/dev/null
+echo '{"baseline":{"command":"exit 3"}}' > "$T/sdd.config.json"
+out=$(script baseline.sh) && bad "a failing baseline.command isn't reported"
+[ -n "$BL" ] && [ -d "$BL" ] && bad "a failing baseline.command left the folder behind"
+echo '{' > "$T/sdd.config.json"
+out=$(script worktree.sh workflow-broken) && bad "a broken sdd.config.json doesn't stop worktree.sh"
+[ -d "$WT/workflow-broken" ] && bad "a broken sdd.config.json still created the folder"
 
 [ $fails = 0 ] && echo "✓ hooks self-test passed" || { echo "$fails failure(s)"; exit 1; }

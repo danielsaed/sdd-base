@@ -6,35 +6,39 @@
 //   .claude/agents/<name>.md       →   .opencode/agents/<name>.md (+ model variants, below)
 //   .claude/settings.json  deny    →   opencode.json  "permission"
 //   .mcp.json              servers →   opencode.json  "mcp"
+//   .claude/rules/*.md             →   opencode.json  "instructions" (Claude Code loads them
+//                                      by itself; OpenCode only what is listed there)
 //
 // Shared as they are, nothing to generate: AGENTS.md and .claude/skills/ (OpenCode reads
 // both natively) and .claude/hooks/ + .claude/permissions.json (.opencode/plugins/sdd.js
 // runs them). Other keys of opencode.json are kept: add your OpenCode-only settings there.
 //
 // Agents: `tools:` becomes `permission:` (a tool the Claude agent lacks is denied; MCP tools
-// are an allowlist per server), `model:` an alias mapped by MODELS. OpenCode's task tool takes
-// no model per call, so VARIANTS generates `<agent>-<alias>` (e.g. implementer-haiku): the
+// are an allowlist per server), `model:` an alias mapped by `opencode.models` of
+// sdd.config.json (`opencode models` lists yours). OpenCode's task tool takes no model per
+// call, so `opencode.variants` generates `<agent>-<alias>` (e.g. implementer-haiku): the
 // plugin gives them their base agent's role in the guard.
 //
 // Usage: node scripts/sync-opencode.mjs           (writes)
 //        node scripts/sync-opencode.mjs --check   (CI: exit 1 if something is stale)
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-// ── CUSTOMIZE PER PROJECT ────────────────────────────────────────────────────
-// Claude alias → OpenCode `provider/model` (`opencode models` lists yours). An alias missing
-// here → no `model:` (the agent inherits the session's model).
-const MODELS = {
-  haiku: "anthropic/claude-haiku-5-5",
-  sonnet: "anthropic/claude-sonnet-5-5",
-  opus: "anthropic/claude-opus-5-5",
-};
-// Extra copies of an agent on another model (SKILL «Model per role»): `<agent>-<alias>`.
-const VARIANTS = { implementer: ["haiku", "opus"] };
-// ─────────────────────────────────────────────────────────────────────────────
-
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+let settings;
+try {
+  settings = JSON.parse(execFileSync("python3", [path.join(ROOT, ".claude/hooks/sdd_config.py"), "--root", ROOT, "json"],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+} catch (e) {
+  console.error(`✗ can't read the settings: ${String(e.stderr || e.message).trim()}`);
+  process.exit(2);
+}
+// MODELS: Claude alias → OpenCode `provider/model`; an alias missing → no `model:` (the agent
+// inherits the session's model). VARIANTS: extra copies of an agent on another model (SKILL
+// «Model per role»).
+const { models: MODELS, variants: VARIANTS } = settings.opencode;
 const rel = (...p) => path.join(ROOT, ...p);
 const read = (p) => (existsSync(rel(p)) ? readFileSync(rel(p), "utf8") : null);
 const json = (p) => (read(p) ? JSON.parse(read(p)) : {});
@@ -124,7 +128,8 @@ function mcp() {
 }
 
 const cfg = json("opencode.json");
-const merged = { $schema: "https://opencode.ai/config.json", ...cfg, permission: permission(), mcp: mcp() };
+const instructions = [...new Set([".claude/rules/*.md", ...(cfg.instructions ?? [])])];
+const merged = { $schema: "https://opencode.ai/config.json", ...cfg, instructions, permission: permission(), mcp: mcp() };
 want.set("opencode.json", `${JSON.stringify(merged, null, 2)}\n`);
 
 let stale = 0;
