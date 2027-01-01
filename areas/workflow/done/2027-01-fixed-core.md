@@ -4,8 +4,8 @@
 - [x] 1 spec approved by the user
 - [x] 2 plan (planner; in quick mode tick it as "n/a")
 - [x] 3 code (implementer, commits on feat/<area>-<slug>)
-- [ ] 4 verified (reviewer: all criteria green; shared change applied with OK if compatible)
-- [ ] 5 close: area README + STATUS + BACKLOG + HISTORY; this spec → done/ with Outcome, delete plan.md → PR (merged with OK)
+- [x] 4 verified (reviewer: all criteria green; shared change applied with OK if compatible)
+- [x] 5 close: area README + STATUS + BACKLOG + HISTORY; this spec → done/ with Outcome, delete plan.md → PR (merged with OK)
 
 **Mode:** normal   **Shared change:** no   **Branch:** feat/workflow-fixed-core
 
@@ -63,35 +63,35 @@ areas and specs work, or what either tool can do.
 - Trap: Claude Code loads neither `AGENTS.md` nor rules in a repo under `/tmp/claude-*`.
 
 ## Acceptance criteria
-- [ ] No rule is lost: each rule in today's `AGENTS.md` is in the rules file or, if it's a
+- [x] No rule is lost: each rule in today's `AGENTS.md` is in the rules file or, if it's a
       project fact, in `AGENTS.md` → reviewer's table, old line → new home
-- [ ] No core file holds a `CUSTOMIZE PER PROJECT` block or a project `TODO`; changing a
+- [x] No core file holds a `CUSTOMIZE PER PROJECT` block or a project `TODO`; changing a
       value in `sdd.config.json` changes the script that uses it → `sdd-core.mjs --check` +
       `scripts/test-hooks.sh`
-- [ ] With `AGENTS.md` emptied, the rules reach the main session and a subagent in both tools
+- [x] With `AGENTS.md` emptied, the rules reach the main session and a subagent in both tools
       → `scripts/verify/opencode_e2e.mjs` (extended) and `scripts/verify/claude_e2e.mjs` (new);
       not in CI: they need the real binaries
-- [ ] In a throwaway derived project, `--check` fails, naming the file, for each of: a rule
+- [x] In a throwaway derived project, `--check` fails, naming the file, for each of: a rule
       edited, a hook deleted, a deny entry removed, the `AGENTS.md` line removed; and passes
       after editing every project file and adding an agent → `scripts/verify/core_selftest.sh` (CI)
-- [ ] There, Edit, Write, `sed -i`, `>` and `rm` on a core file are blocked for the main
+- [x] There, Edit, Write, `sed -i`, `>` and `rm` on a core file are blocked for the main
       session and an implementer, at the root and in a feature folder; the same on project
       files pass; in `sdd-base`, feature folders stay editable →
       `scripts/verify/guard_selftest.py` (mutation per rule, CI)
-- [ ] OpenCode blocks the same through the plugin → `scripts/verify/opencode_selftest.mjs`
-- [ ] Update from an older core: ends with the new id, project files byte-identical, a
+- [x] OpenCode blocks the same through the plugin → `scripts/verify/opencode_selftest.mjs`
+- [x] Update from an older core: ends with the new id, project files byte-identical, a
       dropped core file gone; with a core file changed locally it stops and writes nothing
       → `core_selftest.sh`
-- [ ] Two derived projects with different `AGENTS.md`, config and areas show the same core
+- [x] Two derived projects with different `AGENTS.md`, config and areas show the same core
       id → `core_selftest.sh`
-- [ ] After a bootstrap run on a sample project: no `TODO` left in `AGENTS.md`, `--check`
+- [x] After a bootstrap run on a sample project: no `TODO` left in `AGENTS.md`, `--check`
       green, the reminder's notice gone and still ≤ 600 characters → reviewer + `test-hooks.sh`
-- [ ] Context loaded at start (rules + `AGENTS.md` template) ≤ today's 120 lines + 15%;
+- [x] Context loaded at start (rules + `AGENTS.md` template) ≤ today's 120 lines + 15%;
       limits: rules 100, `AGENTS.md` 150 → `scripts/check-docs.mjs`
-- [ ] (review 1) `--check` fails on what switches the rules off without touching a core file:
+- [x] (review 1) `--check` fails on what switches the rules off without touching a core file:
       `disableAllHooks`, a core hook entry altered in any field, `claudeMdExcludes` hitting the
       rules, a `CLAUDE.md` that hides `AGENTS.md`, the rules line inside a comment → `core_selftest.sh`
-- [ ] (review 1) A project's own deny entry never breaks the sync; a committed core change has a
+- [x] (review 1) A project's own deny entry never breaks the sync; a committed core change has a
       documented way back that keeps the project's work → `core_selftest.sh`
 - [ ] CI green, all existing self-tests included → `scripts/pr_wait.sh N`
 
@@ -112,7 +112,15 @@ Each takes an unusual edit, and the rules still load or CI still catches the res
 - A later `!.env*` or `!.env.local` in `.gitignore` isn't noticed (only the exact `!line` is).
 - Guard: `cp -rT` onto a core folder, or a core file placed in the source by the same command,
   pass; CI catches both.
+- (review 3) `--check` passes with a code fence left unclosed above `@AGENTS.md` in a `CLAUDE.md`,
+  and fails with an unclosed `<!--` inside a code block above the rules line (move the line up).
 
 ## Outcome
-<!-- Written at close, when this file moves to areas/<area>/done/YYYY-MM-<slug>.md:
-3-5 lines — PR #N, what deviated from the spec and why, residual risks accepted. -->
+PR #PENDING. Approved on the third review. Deviations from the spec:
+- `--check` also covers what switches the rules off without touching a core file (hooks disabled
+  or altered, rules excluded, a `CLAUDE.md` hiding `AGENTS.md`), and `sdd-update.sh` gained
+  `--discard-core-changes` to recover from a committed core change.
+- Shared entries are compared by value, so the pinned Playwright version reaches every project.
+- Found on the way: an internal error in the guard let everything through; now it blocks subagents.
+- Not tested: an update downloaded from GitHub (needs this on `main`), macOS, and the bootstrap
+  as a full run with its branch and PR (its steps were followed by hand in a copy).

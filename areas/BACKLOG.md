@@ -7,4 +7,5 @@
 > Limit: 80 lines. `[D]` = waits for a user decision · `[B]` = blocked.
 
 ## Next
-- `workflow/<slug>` — one line → [workflow · Pending](workflow/README.md#pending)
+- `workflow/pr-wait-skipped` — `scripts/pr_wait.sh` counts a PR whose only checks are *skipped* as
+  green, so `--merge` could merge with nothing run → [workflow](workflow/README.md)

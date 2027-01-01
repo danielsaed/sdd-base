@@ -143,6 +143,8 @@ Self-tests: `scripts/verify/opencode_selftest.mjs` (the adapter, CI) and
   the user's checkout, not to their folder: give them absolute paths or `cd .worktrees/<name>`.
 - **Claude Code loads neither `AGENTS.md` nor rules in a repo under `/tmp/claude-*`:** a check
   that needs them builds its throwaway repo elsewhere.
+- **A `CLAUDE.md` or `CLAUDE.local.md` makes Claude Code stop reading `AGENTS.md`** unless it
+  imports it (`@AGENTS.md`): don't create one (`/init` does); `sdd-core.mjs --check` fails on it.
 - **A hook entry whose script is gone blocks every tool** (python exits 2): removing a hook
   also removes its entry in `settings.json`.
 - **The core self-tests also run inside derived projects:** they set up their own config,
