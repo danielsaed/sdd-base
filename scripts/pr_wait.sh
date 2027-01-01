@@ -11,7 +11,8 @@
 # `--merge` ONLY with the user's conditional OK ("merge if it's green"): the script has no
 # way to know whether you have it; the skill `sdd` requires it, and subagents are denied it
 # by the guard (rule `pr-wait-merge` in .claude/permissions.json — watching without
-# `--merge` stays allowed). Red, cancelled or NO checks = not green → it never merges.
+# `--merge` stays allowed). Red, cancelled, NO checks or ONLY skipped ones = not
+# green → it never merges.
 #
 # Deploy/production check: OFF by default (no provider is assumed). A project turns it on in
 # sdd.config.json, `pr_wait` (keys `deploy`, `deploy_paths`, `check`, `version_cmd`); the
@@ -78,13 +79,14 @@ same_sha() {
 # ── 1. CI ──
 # Right after the push the checks take a moment to register, and `gh pr checks --watch`
 # with no checks yet returns immediately: wait for at least one to show up; if none does,
-# it's not green.
+# it's not green. A skipped one doesn't count: it ran nothing, and the real ones may register
+# after it.
 buckets=""; t0=$SECONDS
 while :; do
   buckets=$(gh pr checks "$N" --json bucket -q '.[].bucket' 2>/dev/null)
-  [ -n "$buckets" ] && break
+  grep -qvE '^(skipping)?$' <<<"$buckets" && break   # mutation: late
   [ $((SECONDS - t0)) -ge "$PR_WAIT_CHECKS_TIMEOUT" ] && break
-  log "no checks yet"; sleep "$PR_WAIT_SLEEP"
+  log "no checks yet (or only skipped)"; sleep "$PR_WAIT_SLEEP"
 done
 if [ -n "$buckets" ]; then
   log "watching CI"; gh pr checks "$N" --watch --interval 15; rc=$?
@@ -93,8 +95,10 @@ if [ -n "$buckets" ]; then
   # --match-head-commit below.
   head=$(gh pr view "$N" --json headRefOid -q .headRefOid 2>/dev/null)
   buckets=$(gh pr checks "$N" --json bucket -q '.[].bucket' 2>/dev/null)
-  # Green = the watch succeeded AND every check is pass/skipping (a cancelled one isn't green).
-  if [ $rc = 0 ] && [ -n "$head" ] && [ -n "$buckets" ] && ! echo "$buckets" | grep -qvE '^(pass|skipping)$'; then ci="green"
+  # Green = the watch succeeded, every check is pass/skipping (a cancelled one isn't green) AND
+  # at least one passed: with only skipped checks nothing was verified.
+  if [ $rc = 0 ] && [ -n "$buckets" ] && ! grep -qv '^skipping$' <<<"$buckets"; then ci="ONLY SKIPPED CHECKS"  # mutation: skipped
+  elif [ $rc = 0 ] && [ -n "$head" ] && [ -n "$buckets" ] && ! echo "$buckets" | grep -qvE '^(pass|skipping)$'; then ci="green"
   else ci="RED ($(echo "$buckets" | sort | uniq -c | awk '{printf "%s%s %s", s, $1, $2; s=", "}'))"; fi
 else
   ci="NO CHECKS"

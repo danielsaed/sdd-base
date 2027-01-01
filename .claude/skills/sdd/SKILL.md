@@ -106,7 +106,7 @@ raises doubts, settle them with the user first. Tick `[x] 2`.
    merges). On **the user's OK** → `gh pr merge --squash --delete-branch`.
    **Conditional OK** («merge if green»): `scripts/pr_wait.sh N --merge` in the
    background: green → merges, follows the deploy (if configured) and checks production;
-   red or no checks → doesn't merge. **`--merge` only with that OK** (subagents are denied
+   red, no checks or only skipped ones → doesn't merge. **`--merge` only with that OK** (subagents are denied
    it by the guard). Log in `$TMPDIR/pr_wait-N.log`. Check the PR state first: the user may
    have merged it from GitHub.
 6. `git pull` on main. **If the PR changed a dependency lockfile** (`package-lock.json`,

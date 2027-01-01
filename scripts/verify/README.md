@@ -49,7 +49,7 @@ and repeated builds, not by the code.
   before/after without touching the main checkout. `scripts/baseline.sh` · `--rm`.
 - **`pr_wait_selftest.sh`** — self-test of `scripts/pr_wait.sh` with a fake `gh` on the
   PATH (never talks to GitHub): without `--merge` it doesn't merge, a red/cancelled/
-  checkless CI doesn't either, the summary is 1 line; built-in mutation. Runs in CI.
+  checkless/only-skipped CI doesn't either, the summary is 1 line; built-in mutation. Runs in CI.
   `bash scripts/verify/pr_wait_selftest.sh`
 - **`../pr_wait.sh`** — watches a PR's CI (and, with `--merge`, only the orchestrator with
   the user's OK: merges, follows the deploy and runs your production check); one summary

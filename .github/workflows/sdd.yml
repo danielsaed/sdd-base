@@ -5,7 +5,7 @@ name: SDD
 # On every PR and after each merge, whatever the default branch is called: the workflow's own
 # branches (scripts/worktree.sh) are the ones left out of `push`, so a PR doesn't run twice.
 # WHY not a job `if` on the default branch: it would leave a skipped check on the PR's commit,
-# and a lone skipped check passes for a green CI (scripts/pr_wait.sh, branch protection).
+# and GitHub's branch protection takes a lone skipped check for a green one.
 on:
   push:
     branches-ignore: ["feat/**", "docs/**"]
@@ -34,7 +34,7 @@ jobs:
       - name: Core lock and update self-test
         run: bash scripts/verify/core_selftest.sh
       # scripts/pr_wait.sh against a fake `gh`: never merges without --merge, nor with a
-      # red/cancelled/checkless CI either; the summary stays 1 line.
+      # red/cancelled/checkless/only-skipped CI either; the summary stays 1 line.
       - name: pr_wait.sh self-test
         run: bash scripts/verify/pr_wait_selftest.sh
       # OpenCode's agents and opencode.json are generated from Claude Code's (.claude/agents,
