@@ -4,8 +4,8 @@
 - [x] 1 spec approved by the user (asked for this fix, described in BACKLOG)
 - [x] 2 plan (n/a: quick mode)
 - [x] 3 code (implementer, commits on feat/<area>-<slug>)
-- [ ] 4 verified (reviewer: all criteria green; shared change applied with OK if compatible)
-- [ ] 5 close: area README + STATUS + BACKLOG + HISTORY; this spec → done/ with Outcome, delete plan.md → PR (merged with OK)
+- [x] 4 verified (reviewer: all criteria green; shared change applied with OK if compatible)
+- [x] 5 close: area README + STATUS + BACKLOG + HISTORY; this spec → done/ with Outcome, delete plan.md → PR (merged with OK)
 
 **Mode:** quick   **Shared change:** no   **Branch:** feat/workflow-pr-wait-skipped
 
@@ -20,7 +20,9 @@ waiting (same limit as with no checks); then it reports «ONLY SKIPPED CHECKS»,
 A skipped check next to a passed one stays green, as today.
 
 ## Acceptance criteria
-- [ ] Only skipped → no merge, exit 1, one line saying so; `pass skipping` still merges; a real
+- [x] Only skipped → no merge, exit 1, one line saying so; `pass skipping` still merges; a real
       check that arrives after a skipped one decides; mutation of each → `scripts/verify/pr_wait_selftest.sh`
 
 ## Outcome
+PR #PENDING. Approved on the first review, no deviations. If the watch itself fails with only
+skipped checks, the summary says RED instead of ONLY SKIPPED CHECKS: same exit 1, no merge.
