@@ -167,6 +167,8 @@ run core "$D" --check; expect 0 "" "a core hook with its keys in another order i
 for f in settings.json settings.local.json; do
   put="[ -f .claude/$f ] || echo '{}' > .claude/$f; edit_json .claude/$f"
   broken nohooks ".claude/$f" "switches off the guard" "disableAllHooks in $f" "$put 'd[\"disableAllHooks\"]=True'"
+  broken envoff ".claude/$f" "load neither the rules nor AGENTS.md" "the rules switched off by env in $f" \
+    "$put 'd[\"env\"]={\"CLAUDE_CODE_DISABLE_CLAUDE_MDS\":\"1\"}'"
   for pat in '**/.claude/rules/**' '**/AGENTS.md' '**/*.{txt,m?}' '/home/me/proj/.claude/rules/workflow.md' '**' '!**/x.md' '**/.worktrees/**'; do
     [ "$f" = settings.json ] || [ "$pat" = '**' ] || continue
     broken excludes ".claude/$f" "claudeMdExcludes «$pat»" "claudeMdExcludes $pat in $f" "$put 'd[\"claudeMdExcludes\"]=[\"$pat\"]'"
@@ -174,6 +176,16 @@ for f in settings.json settings.local.json; do
 done
 clean_d; edit_json "$D/.claude/settings.json" 'd["disableAllHooks"]=False; d["claudeMdExcludes"]=["**/other-app/CLAUDE.md","**/vendor/**","**/other-app/.claude/rules/**","/home/me/mono/{a,b}/CLAUDE.md"]'
 run core "$D" --check; expect 0 "" "claudeMdExcludes on other folders"
+# The values Claude Code takes as on and as off (measured).
+off_var=CLAUDE_CODE_DISABLE_CLAUDE_MDS
+for v in '"true"' '"YES"' '" On "' 'True'; do
+  clean_d; edit_json "$D/.claude/settings.json" "d['env']={'$off_var':$v}"
+  run core "$D" --check; expect 1 "$off_var" "env $off_var=$v"
+done
+for v in '"0"' '"false"' '""' '"no"' '"off"' '"2"' 'False'; do
+  clean_d; edit_json "$D/.claude/settings.json" "d['env']={'$off_var':$v,'OTHER':'1'}"
+  run core "$D" --check; expect 0 "" "env $off_var=$v leaves the rules on"
+done
 # A CLAUDE.md that hides AGENTS.md from Claude Code (what counts as an import was measured).
 hides() { broken claudemd "$1" "doesn't read AGENTS.md. Add the line «$2»" "$1 holding $3" "printf '%b\n' '$3' > $1"; }
 hides CLAUDE.md @AGENTS.md 'My rules.'

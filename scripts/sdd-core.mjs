@@ -50,6 +50,10 @@ const IGNORE = ".gitignore";
 // Measured (Claude Code 2.1.358): with any of these holding text, AGENTS.md is no longer read
 // unless one of them imports it.
 const CLAUDE_MDS = ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"];
+// Measured the same way: a settings `env` entry of this list with an «on» value (these words, any
+// case, spaces around) leaves the rules and AGENTS.md out. Anything else, "0" or "2", is off.
+const RULES_OFF_ENV = ["CLAUDE_CODE_DISABLE_CLAUDE_MDS"];
+const ENV_ON = /^\s*(1|true|yes|on)\s*$/i;
 // What a lock may never name as core, whatever the source says: the update would write it.
 const PROJECT_FILES = [
   /^(agents\.md|readme\.md|license|sdd\.config\.json|opencode\.json|\.mcp\.json|\.gitignore)$/,
@@ -238,6 +242,7 @@ function check(root) {
   for (const f of [SETTINGS, LOCAL_SETTINGS]) attempt(() => {
     const s = readJson(root, f).value;
     if (s.disableAllHooks) bad.push(`${f}: «disableAllHooks» switches off the guard, the reminder and the closeout. Remove it.`); // [m:nohooks]
+    for (const v of RULES_OFF_ENV) if (ENV_ON.test(String(s.env?.[v] ?? ""))) bad.push(`${f}: «env.${v}» makes Claude Code load neither the rules nor AGENTS.md. Remove it.`); // [m:envoff]
     const kept = [...Object.keys(lock.files).filter((x) => x.startsWith(".claude/rules/")), "AGENTS.md"];
     for (const p of [s.claudeMdExcludes ?? []].flat()) {
       const hit = kept.find((x) => mayExclude(root, p, x));
