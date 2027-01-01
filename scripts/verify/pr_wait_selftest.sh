@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Self-test of scripts/pr_wait.sh with a FAKE `gh` (never talks to GitHub). It protects
-# the invariant that matters: without --merge it never merges, and with a red, cancelled
-# or checkless CI it doesn't either. And that the summary is ONE line (one session turn).
+# the invariant that matters: without --merge it never merges, and with a red, cancelled,
+# checkless or only-skipped CI it doesn't either. And that the summary is ONE line (one session turn).
 # Also the deploy tracking: the PR's file list read whole and paginated (a `| grep -q` under
 # pipefail once said "no matching path" exactly when there was one), and the fallback by
 # served version (PR_WAIT_VERSION_CMD) for providers that don't create GitHub deployments.
@@ -33,7 +33,9 @@ files() {
   else printf '%s\n' ${FAKE_FILES:-docs/x.md}; fi; }
 case "$*" in
   "pr checks "*--watch*) exit "${FAKE_WATCH_RC:-0}" ;;
-  "pr checks "*--json*)  [ -n "${FAKE_BUCKETS:-}" ] && printf '%s\n' $FAKE_BUCKETS; exit 0 ;;
+  "pr checks "*--json*)  # FAKE_LATE: what the first query sees; the next ones see FAKE_BUCKETS
+    if [ -n "${FAKE_LATE:-}" ] && [ ! -e "$FAKE_LOG.late" ]; then touch "$FAKE_LOG.late"; printf '%s\n' $FAKE_LATE; exit 0; fi
+    [ -n "${FAKE_BUCKETS:-}" ] && printf '%s\n' $FAKE_BUCKETS; exit 0 ;;
   "pr merge "*)          [ "${FAKE_MERGE_RC:-0}" = 0 ] && touch "$FAKE_LOG.merged"; exit "${FAKE_MERGE_RC:-0}" ;;
   "pr view "*"headRefOid"*) echo head123 ;;
   "pr view "*"files"*)   files | head -n 100 ;;   # like GitHub: `pr view --json files` stops at 100
@@ -57,7 +59,7 @@ chmod +x "$T/bin/gh" "$T/bin/ver"
 # run <script> <args…>: leaves stdout in $out, the exit code in $rc and the fake gh's log in $L.
 n=0
 run() { local s="$1"; shift; n=$((n+1)); L="$T/gh-$n.log"; : > "$L"
-  out=$(PATH="$T/bin:$PATH" FAKE_LOG="$L" TMPDIR="$T" PR_WAIT_SLEEP=0 PR_WAIT_CHECKS_TIMEOUT=0 \
+  out=$(PATH="$T/bin:$PATH" FAKE_LOG="$L" TMPDIR="$T" PR_WAIT_SLEEP=0 PR_WAIT_CHECKS_TIMEOUT="${CHECKS_TIMEOUT:-0}" \
         PR_WAIT_DEPLOY_TIMEOUT="${PR_WAIT_DEPLOY_TIMEOUT:-5}" bash "$s" "$@"); rc=$?; }
 merges() { grep -c '^pr merge' "$L"; }
 one_line() { [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 1 ] || bad "$1: stdout was $(printf '%s\n' "$out" | wc -l | tr -d ' ') lines, not 1"; }
@@ -82,6 +84,16 @@ FAKE_BUCKETS="pass cancel" run $S 30 --merge
 FAKE_BUCKETS="" run $S 30 --merge
 [ "$(merges)" = 0 ] || bad "no checks with --merge called pr merge"; [ $rc != 0 ] || bad "no checks: exit 0"
 echo "$out" | grep -q "NO CHECKS" || bad "no checks: the summary doesn't say so ($out)"
+# 4b. ONLY skipped checks with --merge → nothing ran: doesn't merge
+FAKE_BUCKETS="skipping skipping" run $S 30 --merge
+[ "$(merges)" = 0 ] || bad "only skipped with --merge called pr merge"; [ $rc = 1 ] || bad "only skipped: exit $rc"
+echo "$out" | grep -q "ONLY SKIPPED CHECKS" || bad "only skipped: the summary doesn't say so ($out)"; one_line "only skipped"
+# 4c. a skipped check shows up first and the real one after it → the real one is waited for
+FAKE_LATE=skipping FAKE_BUCKETS="skipping fail" FAKE_WATCH_RC=1 CHECKS_TIMEOUT=5 run $S 30 --merge
+[ "$(merges)" = 0 ] || bad "late red check with --merge called pr merge"
+[ "$(sed '/--watch/q' "$L" | grep -c -- --json)" = 2 ] || bad "late check: didn't wait for a check that isn't skipped"
+FAKE_LATE=skipping FAKE_BUCKETS="skipping pass" CHECKS_TIMEOUT=5 run $S 30 --merge
+[ "$(merges)" = 1 ] || bad "late green check: $(merges) merges, not 1 ($out)"
 # 5. green WITH --merge and PR_WAIT_DEPLOY=none → one merge, exit 0
 FAKE_BUCKETS="pass skipping" PR_WAIT_DEPLOY=none run $S 30 --merge
 [ "$(merges)" = 1 ] || bad "green with --merge: $(merges) merges, not 1"; [ $rc = 0 ] || bad "green with --merge: exit $rc"; one_line "green with --merge"
@@ -163,6 +175,13 @@ FAKE_BUCKETS="pass fail" FAKE_WATCH_RC=1 run "$M" 30 --merge
 grep -v 'mutation: no-merge' $S > "$M"
 FAKE_BUCKETS="pass pass" run "$M" 30
 [ "$(merges)" = 0 ] && bad "mutation «no-merge»: without the condition, case 1 still doesn't merge (the test doesn't cover it)"
+sed '/mutation: skipped/d; s/^  elif \[ \$rc = 0 \]/  if [ $rc = 0 ]/' $S > "$M"
+bash -n "$M" || bad "mutation «skipped»: couldn't build it"
+FAKE_BUCKETS="skipping skipping" run "$M" 30 --merge
+[ "$(merges)" = 0 ] && bad "mutation «skipped»: without the condition, case 4b still doesn't merge (the test doesn't cover it)"
+sed 's/.*mutation: late.*/  [ -n "$buckets" ] \&\& break/' $S > "$M"
+FAKE_LATE=skipping FAKE_BUCKETS="skipping pass" CHECKS_TIMEOUT=5 run "$M" 30 --merge
+[ "$(sed '/--watch/q' "$L" | grep -c -- --json)" = 2 ] && bad "mutation «late»: without the condition, case 4c still waits (the test doesn't cover it)"
 grep -v 'mutation: merged' $S > "$M"
 FAKE_BUCKETS=pass FAKE_MERGE_RC=1 PR_WAIT_DEPLOY=none run "$M" 30 --merge
 [ $rc = 2 ] && bad "mutation «merged»: without checking MERGED, case 10 still comes back 2 (the test doesn't cover it)"
@@ -198,4 +217,4 @@ FAKE_VER_ERR="missing SITE_TOKEN" FAKE_VER_RC=2 PR_WAIT_DEPLOY_TIMEOUT=1 run "$M
 echo "$out" | grep -q "no credentials" && bad "mutation «creds»: without stopping on rc 2, the credentials case still says so (the test doesn't cover it)"
 unset FAKE_BUCKETS FAKE_NO_DEPLOY FAKE_FILES; neutral
 
-[ $fails = 0 ] && echo "✓ pr_wait.sh self-test passed ($n runs, 10 mutations)" || { echo "$fails failure(s)"; exit 1; }
+[ $fails = 0 ] && echo "✓ pr_wait.sh self-test passed ($n runs, 12 mutations)" || { echo "$fails failure(s)"; exit 1; }
