@@ -24,5 +24,5 @@ A skipped check next to a passed one stays green, as today.
       check that arrives after a skipped one decides; mutation of each → `scripts/verify/pr_wait_selftest.sh`
 
 ## Outcome
-PR #PENDING. Approved on the first review, no deviations. If the watch itself fails with only
+PR #9. Approved on the first review, no deviations. If the watch itself fails with only
 skipped checks, the summary says RED instead of ONLY SKIPPED CHECKS: same exit 1, no merge.
