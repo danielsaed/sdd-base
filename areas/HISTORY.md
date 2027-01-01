@@ -6,5 +6,5 @@
 > per area) or main's history (`areas/README.md`, «History with balance»).
 > Format: `YYYY-MM-DD · <area>/<slug> · what (one line) · PR #N` (docs mode: `docs/<topic>`).
 
-- 2027-01-01 · workflow/fixed-core · workflow rules out of AGENTS.md, locked in every project, updated from sdd-base; skill `bootstrap` · PR #PENDING
+- 2027-01-01 · workflow/fixed-core · workflow rules out of AGENTS.md, locked in every project, updated from sdd-base; skill `bootstrap` · PR #8
 - TODO-date · workflow/bootstrap · project bootstrapped from sdd-base · —

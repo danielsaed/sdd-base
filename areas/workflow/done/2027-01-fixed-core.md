@@ -116,7 +116,7 @@ Each takes an unusual edit, and the rules still load or CI still catches the res
   and fails with an unclosed `<!--` inside a code block above the rules line (move the line up).
 
 ## Outcome
-PR #PENDING. Approved on the third review. Deviations from the spec:
+PR #8. Approved on the third review. Deviations from the spec:
 - `--check` also covers what switches the rules off without touching a core file (hooks disabled
   or altered, rules excluded, a `CLAUDE.md` hiding `AGENTS.md`), and `sdd-update.sh` gained
   `--discard-core-changes` to recover from a committed core change.
