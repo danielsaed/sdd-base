@@ -18,7 +18,8 @@ Entries from the area's Gotchas ([../../README.md](../../README.md#gotchas)) and
 [docs/GOTCHAS.md](../../../../docs/GOTCHAS.md) that apply (by name).
 
 ## Verification
-Which script or command covers each acceptance criterion of the spec.
+Which script or command covers each acceptance criterion of the spec (catalogs:
+`scripts/verify/README.md`, `docs/CHECKS.md`).
 
 ## Docs at close
 Which section of the area README (How it works · Gotchas · Pending) receives what lasts.

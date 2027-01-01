@@ -22,14 +22,15 @@
 # port in `.port` so two agents running a server don't collide. The port comes from a
 # hash of the name (stable: the same name always gets the same port), moved to the next
 # free one only if another folder already has it.
+#
+# Settings: sdd.config.json of this script's repo (read by .claude/hooks/sdd_config.py, which
+# holds the defaults): `main_branch` and, under `worktree`, `shared_files` (linked from the
+# root, never committed; e.g. "app/.env.local"), `dep_dirs` (cloned if present; e.g.
+# "app/node_modules", ".venv") and `base_port` (port = base_port + hash(name) % 100).
 set -euo pipefail
 
-# ── CUSTOMIZE PER PROJECT (scripts/baseline.sh reads this block too) ─────────
-MAIN_BRANCH="main"
-SHARED_FILES=(".env")                  # linked from the root, never committed; e.g. "app/.env.local"
-DEP_DIRS=("node_modules")              # cloned if present; e.g. "app/node_modules", ".venv"
-BASE_PORT=3100                         # port = BASE_PORT + (hash(name) % 100)
-# ─────────────────────────────────────────────────────────────────────────────
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cfg() { python3 "$here/.claude/hooks/sdd_config.py" get "$1"; }
 
 name="${1:?usage: scripts/worktree.sh <area>-<slug>|docs-<topic> [--new-area <area> | --rm]}"
 root="$(cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && pwd)"
@@ -39,6 +40,15 @@ if [[ "${2:-}" == "--rm" ]]; then
   git -C "$root" worktree remove --force "$dir" && echo "· removed $dir (branch still exists)"
   exit 0
 fi
+# One statement per value, so a broken config stops the script (set -e) before anything is
+# created. Lists come one per line (no `mapfile`: macOS ships bash 3.2).
+MAIN_BRANCH="$(cfg main_branch)"
+BASE_PORT="$(cfg worktree.base_port)"
+v="$(cfg worktree.shared_files)"; SHARED_FILES=()
+while IFS= read -r l; do [[ -z "$l" ]] || SHARED_FILES+=("$l"); done <<<"$v"
+v="$(cfg worktree.dep_dirs)"; DEP_DIRS=()
+while IFS= read -r l; do [[ -z "$l" ]] || DEP_DIRS+=("$l"); done <<<"$v"
+
 new_area=""
 if [[ "$name" =~ ^docs-([a-z0-9][a-z0-9-]*)$ ]]; then
   branch="docs/${BASH_REMATCH[1]}"; docs=1
@@ -70,7 +80,7 @@ else
   git -C "$root" worktree add -b "$branch" "$dir" "$MAIN_BRANCH"
 fi
 
-for f in "${SHARED_FILES[@]}"; do
+for f in ${SHARED_FILES[@]+"${SHARED_FILES[@]}"}; do
   [[ -e "$root/$f" && ! -e "$dir/$f" ]] || continue
   up="../.."; d="$(dirname "$f")"
   while [[ "$d" != "." ]]; do up="../$up"; d="$(dirname "$d")"; done
@@ -89,7 +99,7 @@ if [[ "$docs" == 1 ]]; then
 fi
 
 clone() { cp -Rc "$1" "$2" 2>/dev/null || cp -R --reflink=auto "$1" "$2" 2>/dev/null || cp -R "$1" "$2"; }
-for d in "${DEP_DIRS[@]}"; do [[ -d "$root/$d" ]] && clone "$root/$d" "$dir/$d"; done
+for d in ${DEP_DIRS[@]+"${DEP_DIRS[@]}"}; do [[ -d "$root/$d" ]] && clone "$root/$d" "$dir/$d"; done
 
 # Stable port: hash of the name; on a clash with another folder's .port, the next free one.
 h=$(printf '%s' "$name" | cksum | cut -d' ' -f1)

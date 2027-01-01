@@ -13,9 +13,10 @@
 # by the guard (rule `pr-wait-merge` in .claude/permissions.json — watching without
 # `--merge` stays allowed). Red, cancelled or NO checks = not green → it never merges.
 #
-# Deploy/production check: OFF by default (this is a generic template; no provider is
-# assumed). CUSTOMIZE PER PROJECT with:
-#   PR_WAIT_DEPLOY=github-deployments   follow the merge commit's GitHub Deployments API
+# Deploy/production check: OFF by default (no provider is assumed). A project turns it on in
+# sdd.config.json, `pr_wait` (keys `deploy`, `deploy_paths`, `check`, `version_cmd`); the
+# environment variable of each one wins over the config, even when set to "":
+#   PR_WAIT_DEPLOY=github-deployments  follow the merge commit's GitHub Deployments API
 #     (any provider that creates one per commit: e.g. Vercel, Render, Fly).
 #   PR_WAIT_DEPLOY_PATHS='^web/'        skip the deploy wait when the PR touches no path
 #     matching this regex ("" = the deploy applies regardless of which files changed). The
@@ -33,15 +34,11 @@
 #
 # Exit: 0 all good (or "local DNS") · 1 CI not green · 2 merge failed · 3 deploy failed,
 # didn't finish in time, the PR's file list couldn't be read, or PR_WAIT_VERSION_CMD had no
-# credentials · 4 production check failed · 64 usage. `gh` is resolved on PATH (the
+# credentials · 4 production check failed · 64 usage or broken config. `gh` is resolved on PATH (the
 # self-test fakes it: scripts/verify/pr_wait_selftest.sh).
 set -uo pipefail
 
-# ── Configuration (the environment wins) ──
-PR_WAIT_DEPLOY="${PR_WAIT_DEPLOY:-none}"                # none | github-deployments
-PR_WAIT_CHECK="${PR_WAIT_CHECK:-}"                       # "" = don't check production
-PR_WAIT_DEPLOY_PATHS="${PR_WAIT_DEPLOY_PATHS:-}"         # regex of paths that trigger a deploy; "" = any
-PR_WAIT_VERSION_CMD="${PR_WAIT_VERSION_CMD:-}"           # prints the served commit; "" = off
+# ── Timeouts (environment only) ──
 PR_WAIT_DEPLOY_TIMEOUT="${PR_WAIT_DEPLOY_TIMEOUT:-900}"  # seconds (~15 min)
 PR_WAIT_SLEEP="${PR_WAIT_SLEEP:-20}"                     # between polls
 PR_WAIT_CHECKS_TIMEOUT="${PR_WAIT_CHECKS_TIMEOUT:-180}"  # until the CI checks show up
@@ -57,6 +54,13 @@ done
 [ -n "$N" ] || { echo "usage: scripts/pr_wait.sh <N> [--merge]" >&2; exit 64; }
 
 cd "$(dirname "$0")/.."
+# ── Configuration (the environment wins: `-`, not `:-`, so a variable set to "" counts and
+# the config isn't even read). A broken config stops here: nothing is watched or merged.
+cfg() { python3 .claude/hooks/sdd_config.py get "pr_wait.$1"; }
+PR_WAIT_DEPLOY="${PR_WAIT_DEPLOY-$(cfg deploy)}" || exit 64          # none | github-deployments
+PR_WAIT_CHECK="${PR_WAIT_CHECK-$(cfg check)}" || exit 64             # "" = don't check production
+PR_WAIT_DEPLOY_PATHS="${PR_WAIT_DEPLOY_PATHS-$(cfg deploy_paths)}" || exit 64  # regex of paths that trigger a deploy; "" = any
+PR_WAIT_VERSION_CMD="${PR_WAIT_VERSION_CMD-$(cfg version_cmd)}" || exit 64     # prints the served commit; "" = off
 LOG="${TMPDIR:-/tmp}/pr_wait-$N.log"
 : > "$LOG"
 exec 3>&1 >>"$LOG" 2>&1          # everything goes to the log; the summary uses fd 3 (the real stdout)

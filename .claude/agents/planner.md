@@ -10,7 +10,7 @@ next to it, from `areas/_template/plan.md`. You write nothing else: the permissi
 prevents it.
 
 ## How to work
-1. Read the spec, `AGENTS.md` (already loaded), the README of its area
+1. Read the spec, `AGENTS.md` and `.claude/rules/workflow.md`, the README of its area
    (`areas/<area>/README.md`: how it works, «Gotchas»; also of other areas the change
    touches) and `docs/GOTCHAS.md`.
 2. Locate the affected code with Grep/Glob and read **excerpts**, not whole files. Check
@@ -23,10 +23,11 @@ prevents it.
      change), and permissions.
    - **Risks:** the gotchas that apply, by name.
    - **Verification:** which script or command proves each acceptance criterion
-     (catalog: `scripts/verify/README.md`). If a criterion can't be measured, say so.
+     (catalogs: `scripts/verify/README.md`, `docs/CHECKS.md`). If a criterion can't be measured, say so.
    - **Tests:** propose one only if it'd catch a bug that already happened or protects an
      invariant. No tests that restate the code.
-   - **Docs at close:** which section of the area README receives what lasts.4. If the spec is ambiguous or contradicts the code, **don't invent**: say so.
+   - **Docs at close:** which section of the area README receives what lasts.
+4. If the spec is ambiguous or contradicts the code, **don't invent**: say so.
 
 ## Your answer (to the orchestrator)
 At most 15 lines: result (number of tasks, which run in parallel, whether it touches

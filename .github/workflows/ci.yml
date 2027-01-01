@@ -1,5 +1,6 @@
-# Minimal CI for the workflow itself (Claude Code and OpenCode). Add your project's jobs (type check, lint, tests,
-# build) below `workflow` — the agents' Verification list in AGENTS.md should match them.
+# The project's CI: its type check, lint, tests and build, matching «Verification» in
+# AGENTS.md (the workflow's own checks are in sdd.yml). A workflow needs at least one job:
+# replace this placeholder with yours.
 name: CI
 
 on:
@@ -8,29 +9,8 @@ on:
   pull_request:
 
 jobs:
-  workflow:
+  project:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      # Docs within their line limits: a doc that grows unchecked stops being read.
-      - name: Docs within their limits
-        run: node scripts/check-docs.mjs
-      # Agent permissions (guard self-test: cases + mutation per rule) and closeout rules
-      # still hold. A broken guard blocks every agent or lets through push/shared changes.
-      - name: Hooks self-test
-        run: bash scripts/test-hooks.sh
-      # scripts/pr_wait.sh against a fake `gh`: never merges without --merge, nor with a
-      # red/cancelled/checkless CI either; the summary stays 1 line.
-      - name: pr_wait.sh self-test
-        run: bash scripts/verify/pr_wait_selftest.sh
-      # OpenCode's agents and opencode.json are generated from Claude Code's (.claude/agents,
-      # settings.json, .mcp.json): a source edited without re-running the generator fails here.
-      - name: OpenCode config in sync
-        run: node scripts/sync-opencode.mjs --check
-      # The adapter that runs the hooks under OpenCode (.opencode/plugins/sdd.js), with a
-      # fake client: guard, reminder and closeout translated right; built-in mutation.
-      - name: OpenCode adapter self-test
-        run: node scripts/verify/opencode_selftest.mjs
+      - name: No project checks yet
+        run: echo "Add this project's jobs to .github/workflows/ci.yml"

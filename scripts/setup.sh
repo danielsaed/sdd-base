@@ -14,10 +14,6 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-# ── CUSTOMIZE PER PROJECT ────────────────────────────────────────────────────
-PW_BROWSER="chromium"                  # the --browser of the playwright server in .mcp.json
-# ─────────────────────────────────────────────────────────────────────────────
-
 check=0; cli=0; deps=""
 for a in "$@"; do case "$a" in
   --check) check=1 ;; --cli) cli=1 ;; --with-deps) deps="--with-deps" ;;
@@ -49,7 +45,10 @@ has claude || has opencode || miss "neither claude nor opencode is installed (sc
 # Playwright MCP: its npm version is pinned in .mcp.json; the browser comes from the
 # Playwright version THAT package depends on (another version = another browser build).
 spec=$(node -e 'const s=require("./.mcp.json").mcpServers?.playwright; const a=s?.args?.find(x=>x.startsWith("@playwright/mcp")); console.log(a||"")' 2>/dev/null)
-if [ -n "$spec" ]; then
+# Which browser: that server's own `--browser` (`--browser x` or `--browser=x`).
+PW_BROWSER=$(node -e 'const a=require("./.mcp.json").mcpServers?.playwright?.args??[]; const i=a.findIndex(x=>/^--browser(=|$)/.test(x)); console.log(i<0?"":a[i].split("=")[1]??a[i+1]??"")' 2>/dev/null)
+[ -z "$spec" ] || [ -n "$PW_BROWSER" ] || miss "the playwright server of .mcp.json has no --browser: can't tell which one to install"
+if [ -n "$spec" ] && [ -n "$PW_BROWSER" ]; then
   pw=$(npm view "$spec" dependencies.playwright 2>/dev/null | tail -1)
   if [ -z "$pw" ]; then miss "can't read the Playwright version of $spec (npm offline?)"
   elif [ "$check" = 1 ]; then
@@ -62,7 +61,7 @@ if [ -n "$spec" ]; then
     if npx -y "playwright@$pw" install $deps "$PW_BROWSER"; then ok "playwright MCP ($spec) + $PW_BROWSER"
     else miss "the $PW_BROWSER of playwright@$pw didn't install (on Linux try --with-deps)"; fi
   fi
-else echo "· no playwright server in .mcp.json: nothing to install for it"; fi
+elif [ -z "$spec" ]; then echo "· no playwright server in .mcp.json: nothing to install for it"; fi
 
 # ── OpenCode's config, generated from Claude Code's ──
 if [ "$check" = 1 ]; then node scripts/sync-opencode.mjs --check >/dev/null && ok "OpenCode config in sync" || miss "OpenCode config stale → node scripts/sync-opencode.mjs"

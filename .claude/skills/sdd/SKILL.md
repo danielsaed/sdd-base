@@ -9,8 +9,9 @@ You are the **orchestrator**: you decide, delegate and close. Same manual in Cla
 and OpenCode; where they differ it says so (map: areas/workflow/README.md «Claude Code
 and OpenCode»). Whatever can be delegated is
 delegated, so your context lasts and features move in parallel. Flow, areas and spec
-lifecycle: [areas/README.md](../../../areas/README.md); roles and resources per role:
-[areas/workflow/README.md](../../../areas/workflow/README.md).
+lifecycle: [areas/README.md](../../../areas/README.md); roles:
+[areas/workflow/README.md](../../../areas/workflow/README.md); resources per role and the
+project's verification: `AGENTS.md`; rules that always apply: `.claude/rules/workflow.md`.
 
 **Consumption** (every turn re-reads the whole context):
 - **Don't read large outputs** (database queries, logs, code sweeps, long docs): give them
@@ -38,8 +39,11 @@ the flow to the user without waiting to be asked; if it's small and one-off, jus
   no port), commit (with a line at the top of `areas/HISTORY.md`), PR, green CI and OK.
   No spec, no reviewer.
 - **Question or analysis with no changes:** no spec; just answer.
-- **Bootstrapping a project from this template:** adapt the content, not the rules
-  (AGENTS.md, «This repo is a template»).
+- **Bootstrapping a project from this template:** skill `bootstrap` (content, not rules).
+- **Updating the workflow from `sdd-base`** (when the user asks): `scripts/worktree.sh
+  workflow-update`, run `scripts/sdd-update.sh` in that folder, then commit and a normal PR.
+  It stops without writing if a core file was changed locally; dropping those changes for the
+  source's (`--discard-core-changes`) needs the user's OK.
 
 ## 1. Spec  (you)
 1. **Area:** the existing one where most of the spec falls (`ls areas/`). A new area only
@@ -66,9 +70,9 @@ raises doubts, settle them with the user first. Tick `[x] 2`.
 - **Agents sharing a folder:** remind them to `git add` only their own files; you don't
   commit (least of all `commit -a`) while they run. Large tasks: one folder per agent.
 - **Browser** (Playwright MCP): say which ONE agent gets it; never two at once.
-- Tell it its reserved resources (areas/workflow/README.md «Resources per role») and the
-  checks of ITS spec ([scripts/verify/README.md](../../../scripts/verify/README.md)). Don't
-  list other specs' checks: the targeted regression is the reviewer's.
+- Tell it its reserved resources (`AGENTS.md` «Resources per role») and the checks of ITS
+  spec ([scripts/verify/README.md](../../../scripts/verify/README.md), `docs/CHECKS.md`).
+  Don't list other specs' checks: the targeted regression is the reviewer's.
 - Read its report. If it says something couldn't be done, you decide; don't hide it. Tick `[x] 3`.
 
 ## 4. Verify  (`reviewer` agent)
@@ -89,7 +93,7 @@ raises doubts, settle them with the user first. Tick `[x] 2`.
 1. What lasts → the area README (How it works; a new trap in «Gotchas»; discovered work
    in «Pending»; stack-wide traps → `docs/GOTCHAS.md`); `docs/STATUS.md` if what exists
    changed; `areas/BACKLOG.md` (remove what's done, reorder). Ritual: new user
-   preferences → `AGENTS.md` (the closeout hook recalls this).
+   preferences → `AGENTS.md` «About the author» (the closeout hook recalls this).
 2. **Move the spec, don't delete it:** tick `[x] 5`, fill its «Outcome» (3-5 lines: PR,
    what deviated), `git mv areas/<area>/open/<slug>/spec.md areas/<area>/done/YYYY-MM-<slug>.md`;
    delete `plan.md`. If `done/` now has more than 3, `git rm` the oldest (main keeps it).
@@ -112,6 +116,8 @@ raises doubts, settle them with the user first. Tick `[x] 2`.
 
 ## Non-negotiable rules
 - Nothing reaches `main` without a PR. No shared change applied and no merge without explicit OK.
+- Core files (`.claude/core.lock.json`) change only in `sdd-base`; a project's different rule
+  goes to `AGENTS.md` «Exceptions».
 - The repo is the source of truth; tool memory only remembers where we were.
 - Subagent reports: short and with measurements. A "done" without a measurement isn't done.
 - **Nothing runs unwatched:** CI (`scripts/pr_wait.sh N`), builds and agents go to the

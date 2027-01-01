@@ -6,13 +6,15 @@
 // No OpenCode binary needed (CI): the plugin is called with a fake client, in a throwaway
 // repo OUTSIDE temp folders (the guard allows writes in temp folders, so /tmp would hide
 // path rules). Real OpenCode end to end: opencode_e2e.mjs.
+// That repo is a project DERIVED from sdd-base, with default settings, a small core lock and no
+// open specs, whatever the one this runs in has: the test must pass in any project.
 //
 // Built-in mutation: each MUTANTS entry breaks one piece of the adapter; some case must
 // fail on it, or this test doesn't cover that piece.
 //
 // Usage: node scripts/verify/opencode_selftest.mjs [-v]   (exit 0 ok · 1 fails · 2 setup)
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -23,13 +25,20 @@ const base = path.join(os.homedir(), ".cache");
 mkdirSync(base, { recursive: true });
 const T = mkdtempSync(path.join(base, "sdd-opencode-selftest-"));
 process.on("exit", () => rmSync(T, { recursive: true, force: true }));
+delete process.env.SDD_MAIN_BRANCH; // the hooks inherit it
+const DERIVED = "https://github.com/x/proj.git", BASE = "https://github.com/danielsaed/sdd-base.git";
 const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
 const g = (...a) => execFileSync("git", a, { cwd: T, env, stdio: "pipe" }).toString().trim();
 try {
   for (const f of execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: ROOT, encoding: "utf8" }).split("\0").filter(Boolean)) {
     try { mkdirSync(path.dirname(path.join(T, f)), { recursive: true }); cpSync(path.join(ROOT, f), path.join(T, f)); } catch { /* deleted */ }
   }
-  g("init", "-q"); g("symbolic-ref", "HEAD", "refs/heads/main"); g("add", "-A"); g("commit", "-qm", "base");
+  for (const d of readdirSync(path.join(T, "areas"), { withFileTypes: true })) {
+    if (d.isDirectory()) rmSync(path.join(T, "areas", d.name, "open"), { recursive: true, force: true });
+  }
+  writeFileSync(path.join(T, "sdd.config.json"), "{}\n");
+  writeFileSync(path.join(T, ".claude", "core.lock.json"), JSON.stringify({ files: { "scripts/setup.sh": "0", ".claude/hooks/agent_guard.py": "0" } }));
+  g("init", "-q"); g("remote", "add", "origin", DERIVED); g("symbolic-ref", "HEAD", "refs/heads/main"); g("add", "-A"); g("commit", "-qm", "base");
   // The mutant lives next to the plugin (its root is found from its own path) but mustn't dirty main.
   writeFileSync(path.join(T, ".git", "info", "exclude"), ".opencode/plugins/mutant.js\n", { flag: "a" });
 } catch (e) { console.error(`✗ can't build the throwaway repo: ${e}`); process.exit(2); }
@@ -78,6 +87,21 @@ async function suite(file, loud = false) {
   check((await blocked("X", "bash", { command: "git push" })).includes("Blocked"), "a session whose parent can't be read → judged as a subagent");
   check((await blocked("I2", "bg_run", { command: "git push" })).includes("push"), "bg_run goes through the guard like bash");
   check((await blocked("R", "read", { filePath: "x" })) === "", "tools the guard doesn't judge (read) → untouched");
+
+  // ── Core files: locked for the main session too, except in sdd-base ──
+  const core = "is a core file";
+  const patch = (f) => ({ patchText: `*** Begin Patch\n*** Update File: ${f}\n@@\n-a\n+b\n*** End Patch` });
+  check((await blocked("M", "edit", { filePath: path.join(T, "scripts", "setup.sh") })).includes(core), "main session: edit a core file → blocked");
+  check((await blocked("M", "write", { filePath: path.join(W, "scripts", "setup.sh") })).includes(core), "…also in a feature folder");
+  check((await blocked("M", "apply_patch", patch("scripts/setup.sh"))).includes(core), "main session: apply_patch on a core file → blocked");
+  check((await blocked("M", "bash", { command: "sed -i s/a/b/ .claude/hooks/agent_guard.py" })).includes(core), "main session: bash `sed -i` on a core file → blocked");
+  check((await blocked("I2", "edit", { filePath: path.join(W, "scripts", "setup.sh") })).includes(core), "implementer: edit a core file in its folder → blocked");
+  check((await blocked("M", "bash", { command: "cat scripts/setup.sh" })) === "", "main session: reading it → allowed");
+  check((await blocked("M", "edit", { filePath: path.join(T, "AGENTS.md") })) === "", "main session: edit a project file → allowed");
+  check((await blocked("M", "apply_patch", patch("AGENTS.md"))) === "", "main session: apply_patch on a project file → allowed");
+  g("remote", "set-url", "origin", BASE);
+  check((await blocked("M", "edit", { filePath: path.join(W, "scripts", "setup.sh") })) === "", "in sdd-base: edit a core file → allowed");
+  g("remote", "set-url", "origin", DERIVED);
 
   // ── Reminder: UserPromptSubmit → the system prompt of the turn, main session only ──
   await h["chat.message"]({ sessionID: "M", agent: "build" }, { message: {}, parts: [] });

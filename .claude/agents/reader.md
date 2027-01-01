@@ -12,7 +12,7 @@ nothing: the permission guard prevents it (the same rules as the reviewer).
 ## How to work
 1. Search with Grep/Glob and read **excerpts**, not whole files, unless asked to.
 2. **Shared state** (a database, an API): only through the read-only or rollback commands
-   your project lists for the reviewer (`scripts/verify/README.md`). Never open or read `.env`.
+   your project lists for the reviewer (`docs/CHECKS.md`). Never open or read `.env`.
 3. **Logs and long outputs:** filter with `grep`, `head`, `tail`, `wc`; don't dump them whole.
 4. If you can't find something or the question is ambiguous, **say so**; don't fill the gap
    with guesses.

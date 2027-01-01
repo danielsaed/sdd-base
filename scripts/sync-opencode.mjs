@@ -1,40 +1,45 @@
 #!/usr/bin/env node
 // Generates OpenCode's config from Claude Code's, so both tools run the SAME workflow and
-// every fact keeps ONE home (AGENTS.md, «One fact, ONE home»):
+// every fact keeps ONE home (.claude/rules/workflow.md, «One fact, ONE home»):
 //
 //   source (edit this)                 generated (never by hand)
 //   .claude/agents/<name>.md       →   .opencode/agents/<name>.md (+ model variants, below)
-//   .claude/settings.json  deny    →   opencode.json  "permission"
+//   .claude/settings.json  deny    →   opencode.json  "permission" (a project's rule that
+//                                      OpenCode can't express: a warning, exit 0)
 //   .mcp.json              servers →   opencode.json  "mcp"
+//   .claude/rules/*.md             →   opencode.json  "instructions" (Claude Code loads them
+//                                      by itself; OpenCode only what is listed there)
 //
 // Shared as they are, nothing to generate: AGENTS.md and .claude/skills/ (OpenCode reads
 // both natively) and .claude/hooks/ + .claude/permissions.json (.opencode/plugins/sdd.js
 // runs them). Other keys of opencode.json are kept: add your OpenCode-only settings there.
 //
 // Agents: `tools:` becomes `permission:` (a tool the Claude agent lacks is denied; MCP tools
-// are an allowlist per server), `model:` an alias mapped by MODELS. OpenCode's task tool takes
-// no model per call, so VARIANTS generates `<agent>-<alias>` (e.g. implementer-haiku): the
+// are an allowlist per server), `model:` an alias mapped by `opencode.models` of
+// sdd.config.json (`opencode models` lists yours). OpenCode's task tool takes no model per
+// call, so `opencode.variants` generates `<agent>-<alias>` (e.g. implementer-haiku): the
 // plugin gives them their base agent's role in the guard.
 //
 // Usage: node scripts/sync-opencode.mjs           (writes)
 //        node scripts/sync-opencode.mjs --check   (CI: exit 1 if something is stale)
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-// ── CUSTOMIZE PER PROJECT ────────────────────────────────────────────────────
-// Claude alias → OpenCode `provider/model` (`opencode models` lists yours). An alias missing
-// here → no `model:` (the agent inherits the session's model).
-const MODELS = {
-  haiku: "anthropic/claude-haiku-5-5",
-  sonnet: "anthropic/claude-sonnet-5-5",
-  opus: "anthropic/claude-opus-5-5",
-};
-// Extra copies of an agent on another model (SKILL «Model per role»): `<agent>-<alias>`.
-const VARIANTS = { implementer: ["haiku", "opus"] };
-// ─────────────────────────────────────────────────────────────────────────────
-
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+let settings;
+try {
+  settings = JSON.parse(execFileSync("python3", [path.join(ROOT, ".claude/hooks/sdd_config.py"), "--root", ROOT, "json"],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+} catch (e) {
+  console.error(`✗ can't read the settings: ${String(e.stderr || e.message).trim()}`);
+  process.exit(2);
+}
+// MODELS: Claude alias → OpenCode `provider/model`; an alias missing → no `model:` (the agent
+// inherits the session's model). VARIANTS: extra copies of an agent on another model (SKILL
+// «Model per role»).
+const { models: MODELS, variants: VARIANTS } = settings.opencode;
 const rel = (...p) => path.join(ROOT, ...p);
 const read = (p) => (existsSync(rel(p)) ? readFileSync(rel(p), "utf8") : null);
 const json = (p) => (read(p) ? JSON.parse(read(p)) : {});
@@ -48,6 +53,7 @@ const KEYS = {
   Skill: ["skill"], AskUserQuestion: ["question"], LSP: ["lsp"],
 };
 const ALL_KEYS = [...new Set(Object.values(KEYS).flat())];
+const mcpKey = (server, tool) => `${server}_${tool}`.replace(/[^\w*-]/g, "_"); // OpenCode's name for an MCP tool
 
 function frontmatter(text, file) {
   const m = text.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
@@ -62,6 +68,57 @@ function frontmatter(text, file) {
 
 const servers = Object.keys(json(".mcp.json").mcpServers ?? {});
 
+// One `deny` rule of settings.json → [[OpenCode permission key, pattern | null = the whole
+// tool]], or a string: why OpenCode can't express it.
+function translate(rule) {
+  const [, tool, arg] = (typeof rule === "string" && rule.match(/^([\w*-]+)(?:\(([\s\S]*)\))?$/)) || [];
+  if (!tool) return "not a rule this script can read";
+  if (tool.startsWith("mcp__") && arg === undefined) {
+    const name = tool.slice(5);
+    if (/^\*(__\*)?$/.test(name)) return servers.map((s) => [mcpKey(s, "*"), null]); // every server
+    const server = servers.find((s) => name === s || name.startsWith(`${s}__`)) ?? name.split("__")[0];
+    return [[mcpKey(server, name.slice(server.length + 2) || "*"), null]];
+  }
+  if (arg === undefined) {
+    // `edit` is one permission for every way of writing a file: denying it for one of them
+    // would forbid them all.
+    if (["Write", "MultiEdit", "NotebookEdit"].includes(tool)) return "OpenCode has one permission for all the editing tools (deny Edit for that)";
+    return Object.hasOwn(KEYS, tool) ? KEYS[tool].map((k) => [k, null]) : "OpenCode has no such tool";
+  }
+  // `make deploy:*` = that command alone or with arguments: OpenCode writes it `make deploy *`.
+  if (tool === "Bash") return [["bash", arg.replace(/:\*$/, " *")]];
+  if (!["Read", "Edit", "Write"].includes(tool)) return "its pattern has no equivalent in OpenCode";
+  if (/^(~|\/\/)/.test(arg)) return "a path outside the project"; // OpenCode's are relative to it
+  const key = tool === "Read" ? "read" : "edit";
+  // From the root: `./x`, `/x`, `./**/x`. A bare name is that name at any depth.
+  if (!arg.includes("/")) return [[key, arg], [key, `*/${arg}`]];
+  return [[key, arg.replace(/^\.?\//, "").replace(/^\*\*\//, "*/")]];
+}
+
+// settings.json `deny` → OpenCode `permission` (its last matching rule wins: allow first).
+// WHY a rule without translation only warns in a project: the project can't edit this file,
+// and Claude Code still applies the rule. In sdd-base it fails: the core ships none.
+const permission = {};
+const untranslated = [];
+for (const rule of json(".claude/settings.json").permissions?.deny ?? []) {
+  const found = translate(rule);
+  if (typeof found === "string") { untranslated.push(`«${typeof rule === "string" ? rule : JSON.stringify(rule)}» (${found})`); continue; }
+  for (const [key, pat] of found) {
+    if (pat === null) permission[key] = "deny";
+    else if (permission[key] !== "deny") {
+      permission[key] ??= { "*": "allow" };
+      permission[key][pat] = "deny";
+    }
+  }
+}
+const deniedTool = (name) => Object.entries(permission).some(([k, v]) => v === "deny"
+  && (k === name || (k.endsWith("*") && name.startsWith(k.slice(0, -1)))));
+if (untranslated.length) {
+  const base = spawnSync("python3", [path.join(ROOT, ".claude/hooks/sdd_config.py"), "--root", ROOT, "is-base"]).status === 0;
+  for (const u of untranslated) console.error(`${base ? "✗" : "⚠"} .claude/settings.json deny ${u}: this rule applies only in Claude Code, not in OpenCode.`);
+  if (base) { console.error("The core ships only rules that work in both tools: translate it in scripts/sync-opencode.mjs or drop it."); process.exit(1); }
+}
+
 function agentFile(name, meta, body, alias) {
   const tools = (meta.tools ?? "").split(",").map((t) => t.trim()).filter(Boolean);
   const perm = {};
@@ -72,7 +129,8 @@ function agentFile(name, meta, body, alias) {
       perm[`${s}_*`] = "deny"; // last match wins: the agent's own tools are allowed below
       for (const t of tools) {
         const mt = t.match(/^mcp__([^_]+(?:_[^_]+)*)__(.+)$/);
-        if (mt && mt[1] === s) perm[`${s}_${mt[2]}`] = "allow";
+        // An agent's rules go after the project's, so its `allow` would undo a denied tool.
+        if (mt && mt[1] === s) perm[`${s}_${mt[2]}`] = deniedTool(mcpKey(s, mt[2])) ? "deny" : "allow";
       }
     }
   }
@@ -98,21 +156,6 @@ for (const f of readdirSync(rel(".claude/agents")).filter((f) => f.endsWith(".md
   for (const alias of VARIANTS[name] ?? []) want.set(`.opencode/agents/${name}-${alias}.md`, agentFile(name, meta, body, alias));
 }
 
-// settings.json `deny` → OpenCode `permission` (its last matching rule wins: allow first).
-function permission() {
-  const out = {};
-  for (const rule of json(".claude/settings.json").permissions?.deny ?? []) {
-    const m = rule.match(/^(Read|Edit|Write|Bash)\((.*)\)$/);
-    if (!m) throw new Error(`settings.json deny «${rule}»: no OpenCode translation (add one here)`);
-    const key = m[1] === "Bash" ? "bash" : m[1] === "Read" ? "read" : "edit";
-    // Claude paths are `./x` or `./**/x` from the root; OpenCode matches paths relative to it.
-    const pat = key === "bash" ? m[2] : m[2].replace(/^\.\//, "").replace(/^\*\*\//, "*/");
-    out[key] ??= { "*": "allow" };
-    out[key][pat] = "deny";
-  }
-  return out;
-}
-
 function mcp() {
   const out = {};
   for (const [name, s] of Object.entries(json(".mcp.json").mcpServers ?? {})) {
@@ -124,7 +167,8 @@ function mcp() {
 }
 
 const cfg = json("opencode.json");
-const merged = { $schema: "https://opencode.ai/config.json", ...cfg, permission: permission(), mcp: mcp() };
+const instructions = [...new Set([".claude/rules/*.md", ...(cfg.instructions ?? [])])];
+const merged = { $schema: "https://opencode.ai/config.json", ...cfg, instructions, permission, mcp: mcp() };
 want.set("opencode.json", `${JSON.stringify(merged, null, 2)}\n`);
 
 let stale = 0;

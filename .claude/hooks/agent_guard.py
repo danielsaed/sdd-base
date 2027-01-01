@@ -4,10 +4,15 @@
 An agent's `tools:` decides WHICH tools it has; this decides WHAT it may do with them (the
 terminal can't be narrowed from `tools:`). Claude Code passes `agent_type` when the call
 comes from a subagent; without it, it's the main session (the orchestrator), governed by
-the `deny` rules in settings.json and by asking the user for OK. ONE exception applies to
-everyone, the main session included: the project's main checkout never leaves the main
-branch (`main_checkout_off_main`): every session loads hooks, guard, agents and scripts
-from it, so one session switching it moves all the others (two chats crossed like this).
+the `deny` rules in settings.json and by asking the user for OK. TWO rules apply to
+everyone, the main session included:
+- the project's main checkout never leaves the main branch (`main_checkout_off_main`): every
+  session loads hooks, guard, agents and scripts from it, so one session switching it moves
+  all the others (two chats crossed like this);
+- outside sdd-base, nobody writes or deletes a core file (`core_write`; the list is
+  `.claude/core.lock.json`), at the root or in a feature folder: a project that edits its
+  copy of the workflow stops having the same rules as the others. Here a WRONG block stops
+  all work, so whatever can't be read (a variable, a pipe) passes; CI compares the hashes.
 
 WHAT IT PROTECTS AND WHAT IT DOESN'T: it stops MISTAKES by cooperative agents (pushing,
 merging, running shared-state scripts, reading secrets, deleting outside their folder, the
@@ -15,8 +20,9 @@ reviewer writing); it is not a sandbox against an attacker: known evasions are a
 writing under `accepted_risks` in `.claude/permissions.json`.
 
 The rules live in `.claude/permissions.json` (roles, forbidden commands, each with its
-why). If it's missing or invalid, EVERYTHING is denied to subagents: a guard that doesn't
-know what to allow must not allow everything.
+why). `guard` in `sdd.config.json` can only ADD denials to them. If the permissions are
+missing or either file is invalid, EVERYTHING is denied to subagents: a guard that doesn't know what to
+allow must not allow everything. An unexpected error counts the same (`crashed`).
 
 By INTENT, not by words (a commit message that names a forbidden script passes; running
 it doesn't): heredoc bodies are dropped (they're data), `$(…)` and `…` are analyzed on
@@ -34,11 +40,13 @@ or xargs' stdin) all count as present, so a subagent can't slip it past the rule
 Before changing rules, measure them on real commands: `guard_selftest.py --corpus`.
 
 Deny = exit 2 + reason on stderr (the agent reads it and corrects itself). Self-test:
-`python3 scripts/verify/guard_selftest.py` (in CI). `--permissions <path>` and
-`--no-main-rule` (per-role cases mustn't depend on whether the root is the main checkout,
-as in CI, or a worktree) only for it.
+`python3 scripts/verify/guard_selftest.py` (in CI). Only for it: `--permissions <path>`,
+`--config <path>`, `--base yes|no` and `--no-main-rule` (its per-role cases mustn't depend
+on the project's settings, its remote, or whether the root is the main checkout or a worktree).
 """
 import fnmatch
+import functools
+import glob
 import json
 import os
 import re
@@ -46,10 +54,38 @@ import shlex
 import sys
 import tempfile
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+CALL = {}  # the call being judged, for `crashed`
+
+
+def crashed(kind, error, _tb):
+    """An unexpected error makes python exit 1, which both tools take as ALLOWED. Subagents are
+    denied instead. The main session isn't: a broken guard mustn't stop the work (nor the
+    commands that repair it), so it only loses edits of the tools' own folders, and is told."""
+    if not CALL:  # it broke before reading the call (an import)
+        try:
+            CALL.update(json.load(sys.stdin))
+        except Exception:
+            pass
+    inp = CALL.get("tool_input")
+    inp = inp if isinstance(inp, dict) else {}
+    path = str(inp.get("file_path") or inp.get("notebook_path") or "")
+    sub = CALL.get("agent_id") or CALL.get("agent_type")
+    block = bool(sub or re.search(r"(^|/)\.(claude|opencode)/", path))
+    print(f"[guard] {'Blocked' if block else 'NOT CHECKED'}: the guard itself failed "
+          f"({kind.__name__}: {error}). Tell the user; restore its files with "
+          "`git checkout -- .claude` or scripts/sdd-update.sh.", file=sys.stderr, flush=True)
+    os._exit(2 if block else 1)
+
+
+if __name__ == "__main__":
+    sys.excepthook = crashed  # before the imports: a broken sdd_state.py must not open the guard
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import sdd_config  # noqa: E402
 from sdd_state import MAIN_BRANCH, git, main_checkout  # noqa: E402
 
-PERMISSIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "permissions.json")
+PERMISSIONS = os.path.join(HERE, "..", "permissions.json")
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 TYPES = {"program", "executes", "token", "redirect", "code"}
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
@@ -59,9 +95,12 @@ PY = re.compile(r"python(\d+(\.\d+)?)?")
 CODE_OPT = {"node": r"-e|-p|--eval|--print", "bun": r"-e|-p|--eval|--print",
             "perl": r"-[a-zA-Z0-9]*[eE]", "ruby": r"-[a-zA-Z0-9]*e", "php": r"-r", "python": r"-[a-zA-Z]*c"}
 INTERPRETERS = set(CODE_OPT) | {"deno"}
-CTX = {"root": "", "cwd": "", "line": ""}  # set by decide(): to resolve relative paths and links
+# Set by decide(): to resolve relative paths and links. `exact`: see readable_commands().
+CTX = {"root": "", "cwd": "", "line": "", "exact": False}
 CWD = "\0cwd"  # key in `variables`: folder after the command's `cd`s (None = the agent's; False = unknown)
 PUNCT = "();<>|&\n"
+HIDE = {ord(c): 0xE000 + i for i, c in enumerate(PUNCT)}  # quoted punctuation ⇄ private characters
+SHOW = {v: k for k, v in HIDE.items()}
 SUB = re.compile(r"__SUB\d+__")  # marker of a $(…) substitution: analyzed when its command is reached
 XARGS = "\0xargs"  # marker: "the rest of these arguments come from xargs' stdin" (can't be read)
 # Shell words that go BEFORE the real command: `do git push` runs git push.
@@ -76,8 +115,13 @@ class Denied(Exception):
     pass
 
 
-def load(path):
-    """The permissions JSON, or None if missing or malformed (→ everything is denied)."""
+def load(path, cfg=None):
+    """The permissions JSON plus the project's own denials (`cfg`: its sdd.config.json, already
+    read), or None if missing or malformed (→ everything is denied). From `cfg.guard` only
+    `protected`, `commands` and `never_edit` are taken, and always APPENDED: the project can't
+    loosen a rule nor touch the roles."""
+    cfg = sdd_config.DEFAULTS if cfg is None else cfg
+    own = cfg["guard"]
     try:
         with open(path, encoding="utf-8") as f:
             p = json.load(f)
@@ -86,12 +130,17 @@ def load(path):
         for v in roles.values():
             v = roles[v] if isinstance(v, str) else v
             assert isinstance(v["edit"], list) and v["terminal"] in (True, False, "read")
-        prot = p.get("protected") or NEVER
+        prots = [p.get("protected") or NEVER, *own["protected"]]
+        for x in prots:
+            re.compile(x)  # one by one: `a)|(b` would only be valid once joined
+        prot = "|".join(f"(?:{x})" for x in prots)
         re.compile(prot)
+        for k in ("commands", "never_edit"):
+            p[k] = p[k] + [dict(r, id=f"config:{r['id']}") for r in own[k]]
 
         def fill(x):  # {protected} → its regex, so the list of protected scripts lives in one place
             if isinstance(x, str):
-                return x.replace("{protected}", f"(?:{prot})")
+                return x.replace("{protected}", f"(?:{prot})").replace("{main_branch}", re.escape(cfg["main_branch"]))
             if isinstance(x, list):
                 return [fill(y) for y in x]
             if isinstance(x, dict):
@@ -100,9 +149,15 @@ def load(path):
         p["commands"] = [fill(r) for r in p["commands"]]
         for r in p["commands"]:
             assert r["type"] in TYPES and r["id"] and r["reason"]
+            need = {"program": "argv", "executes": "script", "token": "regex", "code": "regex"}.get(r["type"])
+            assert not need or r[need]
             for k in ("regex", "script", "redirect_to", "line_names", "paths_match", "except", "skip"):
                 if k in r:
                     re.compile(r[k])
+            for k in ("argv", "any", "roles") if r["id"].startswith("config:") else ():
+                assert isinstance(r.get(k, []), list)
+                for x in r.get(k, []):
+                    re.compile(x)
         for r in p["never_edit"]:
             assert r["id"] and r["reason"]
             re.compile(r["regex"])
@@ -161,16 +216,23 @@ def extract_subs(s):
     """Pulls out $(…), `…`, <(…) and >(…) outside single quotes → (text with markers,
     [(sub, is_arithmetic)]). `$((1 + $(x)))` is arithmetic: only its $(…) count."""
     out, subs, i, n, state = [], [], 0, len(s), None
+    exact = CTX["exact"]
+
+    def quoted(x):
+        return x.translate(HIDE) if exact else x
     while i < n:
         ch = s[i]
         if state == "'":
             state = None if ch == "'" else state
-            out.append(ch)
+            out.append(quoted(ch))
             i += 1
             continue
         if ch == "\\" and i + 1 < n:
-            out.append(s[i:i + 2])
+            out.append(quoted(s[i:i + 2]))
             i += 2
+            continue
+        if exact and ch == "#" and state is None and (i == 0 or s[i - 1] in " \t" + PUNCT):
+            i = s.find("\n", i) if "\n" in s[i:] else n  # a comment: up to the end of the line
             continue
         if ch == "'" and state is None:
             state = "'"
@@ -192,7 +254,7 @@ def extract_subs(s):
             out.append(f"__SUB{len(subs) - 1}__")
             i = j + 1
             continue
-        out.append(ch)
+        out.append(quoted(ch) if state == '"' else ch)
         i += 1
     return "".join(out), subs
 
@@ -312,6 +374,33 @@ def assign(tokens, variables):
             variables[m.group(1)] = None if (SUB.search(v) or re.search(r"\$\{?\w", v)) else v
 
 
+def tolerant(gen):
+    """In exact mode, what can't be analyzed is skipped and the rest still counts."""
+    try:
+        yield from gen
+    except Denied:
+        if not CTX["exact"]:
+            raise
+
+
+def readable_commands(cmd):
+    """The simple commands of `cmd` that can be read, for the rules that also judge the main
+    session. Unlike `commands` (a subagent is denied what can't be analyzed) nothing is raised:
+    `python3 - <<EOF` is normal there, and must neither block nor hide the `rm` after it. It
+    also reads more exactly, since a false block costs more: comments are dropped, and a
+    quoted `>` (`grep '>' file`) is text, not a redirection."""
+    out = []
+    CTX["exact"] = True
+    try:
+        for c in commands(cmd):
+            out.append(c)
+    except Denied:
+        pass
+    finally:
+        CTX["exact"] = False
+    return out
+
+
 def commands(cmd, depth=0, variables=None):
     """Every simple command (also those nested in $(…), bash -c, eval, find -exec)."""
     if depth > 6:
@@ -330,9 +419,9 @@ def commands(cmd, depth=0, variables=None):
                     continue
                 if arith:  # $((…)) isn't a command; its inner $(…) are
                     for s2, _ in extract_subs(s)[1]:
-                        yield from commands(s2, depth + 1, variables)
+                        yield from tolerant(commands(s2, depth + 1, variables))
                 else:
-                    yield from commands(s, depth + 1, variables)
+                    yield from tolerant(commands(s, depth + 1, variables))
     lex = shlex.shlex(cmd, posix=True, punctuation_chars=PUNCT)
     lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
     try:
@@ -351,7 +440,7 @@ def commands(cmd, depth=0, variables=None):
                 continue
             if current or redir:
                 yield from subs_of(current + [d for _, d in redir])
-                yield from simple(current, redir, depth, variables)
+                yield from one(current, redir, depth, variables)
             current, redir = [], []
             for ch in t:
                 if ch == "(":
@@ -363,8 +452,18 @@ def commands(cmd, depth=0, variables=None):
         i += 1
     if current or redir:
         yield from subs_of(current + [d for _, d in redir])
-        yield from simple(current, redir, depth, variables)
+        yield from one(current, redir, depth, variables)
     yield from subs_of(f"__SUB{n}__" for n in list(pending))  # any left loose
+
+
+def one(argv, redir, depth, variables):
+    if not CTX["exact"]:
+        yield from simple(argv, redir, depth, variables)
+        return
+    argv, redir = [t.translate(SHOW) for t in argv], [(op, d.translate(SHOW)) for op, d in redir]
+    if redir:  # on its own: `bash -c "…" > f` and `python3 - > f` would lose it
+        yield Cmd([], [(op, expand(d, variables)) for op, d in redir], variables.get(CWD))
+    yield from tolerant(simple(argv, [], depth, variables))
 
 
 def simple(argv, redir, depth, variables):
@@ -402,6 +501,8 @@ def simple(argv, redir, depth, variables):
         variables[CWD] = (False if "$" in dest or SUB.search(dest) or dest == "-"  # `cd -`: unknown
                           or (base is False and not dest.startswith("/"))
                           else os.path.normpath(os.path.join(base or "/", dest)))
+    if b in ("pushd", "popd") and CTX["exact"]:
+        variables[CWD] = False  # not followed: the folder is unknown from here on
     if b in ("export", "local", "declare", "readonly", "typeset"):
         assign(argv[1:], variables)
     if b == "eval":
@@ -504,6 +605,9 @@ def temporary(p, cwd=None, root_ok=False):
             return False
         p = os.path.join(os.path.dirname(pre), "x")
     rp = absolute(p, cwd)
+    # A project that lives under /tmp isn't temporary, nor is a folder that holds it.
+    if rp and ((rp + "/").startswith(CTX["root"] + "/") or (not root_ok and (CTX["root"] + "/").startswith(rp + "/"))):
+        return False
     return bool(rp) and (rp + "/").startswith(TMPS) and (root_ok or (rp + "/") not in TMPS)
 
 
@@ -696,10 +800,255 @@ def main_checkout_off_main(line):
     return None
 
 
-def decide(d, perms, root, main_rule=True):
+# ── Core files: locked outside sdd-base (everyone); sdd.config.json: not for subagents ──
+
+LOCK = ".claude/core.lock.json"
+CONFIG_REASON = (f"{sdd_config.FILE} holds the project's settings (the guard's included): subagents don't "
+                 "write it. Report the change you need to the orchestrator.")
+
+
+def core_files(root):
+    """The core files listed in the lock, plus the lock. No lock (a project not migrated yet, CI
+    says so) → only the lock's path. None if it can't be read → all of `.claude/` is locked."""
+    try:
+        with open(os.path.join(root, LOCK), encoding="utf-8") as f:
+            files = json.load(f)["files"]
+    except FileNotFoundError:
+        return {LOCK}
+    except Exception:
+        return None
+    return {*files, LOCK} if files and isinstance(files, dict) else None
+
+
+@functools.lru_cache(None)
+def homes(root):
+    """The folders a path can belong to: `root` and, if it's a worktree, the main checkout first
+    (its other feature folders count too). Asks git only then."""
+    main = main_checkout(root) if os.path.isfile(os.path.join(root, ".git")) else ""
+    return [main, root] if main else [root]
+
+
+def project_rel(path, root):
+    """An absolute path relative to its checkout: the main one, `root`, or the feature folder
+    (`.worktrees/<name>/` is stripped). "." = the whole project, "" = a whole feature folder,
+    None = outside the project."""
+    for home in homes(root):
+        rel = os.path.relpath(path, home)
+        if rel != ".." and not rel.startswith("../"):
+            return re.sub(r"^(\.worktrees/[^/]+(/|$))+", "", rel)
+    return None
+
+
+def touched(rel, kind, core):
+    """The core file that writing `rel` changes, or None. `kind`: "file" = that exact path;
+    "folder" = also a folder that holds one (rm, mv); "merge" = the same and a whole feature
+    folder counts too (removing one is normal work; copying another tree over it isn't).
+    A pair (kind, source folder) = a tree that can be looked into: only the core files that
+    exist in it count. Wildcards match as in the shell: name by name, `*` doesn't match a
+    leading dot."""
+    kind, source = kind if isinstance(kind, tuple) else (kind, None)
+    if rel is None or (rel == "" and kind != "merge"):
+        return None
+    want = [] if rel in ("", ".") else rel.split("/")
+
+    def same(have):
+        return all(h == w or (fnmatch.fnmatchcase(h, w) and not (h[0] == "." and w[0] != "."))
+                   for h, w in zip(have, want))
+    if core is None:  # unreadable lock: anything under .claude/, at any depth
+        return (rel if want else LOCK) if same([".claude"]) and (kind != "file" or len(want) > 1) else None
+    for f in sorted(core):
+        have = f.split("/")
+        if (len(have) == len(want) or (kind != "file" and len(have) > len(want))) and same(have) and (
+                source is None or os.path.lexists(os.path.join(source, *have[len(want):]))):
+            return f
+    return None
+
+
+def braces(t):
+    """`{a,b}.sh` → both names, as the shell expands them (`cp x{,.bak}`). Not text with spaces."""
+    m = re.search(r"(?<!\$)\{([^{}\s]*,[^{}\s]*)\}", t)
+    if not m or re.search(r"\s", t) or t.count("{") > 4:
+        return [t]
+    return [y for x in m.group(1).split(",") for y in braces(t[:m.start()] + x + t[m.end():])]
+
+
+def options(args, valued="(?!)"):
+    """→ ([(option, its value or "")], [the other arguments]). `valued`: regex of the options
+    that take the next argument."""
+    opts, rest, k = [], [], 0
+    while k < len(args):
+        a = args[k]
+        k += 1
+        if a == "--":
+            return opts, rest + args[k:]
+        if not a.startswith("-") or a == "-":
+            rest.append(a)
+        elif a.startswith("--") and "=" in a:
+            opts.append(tuple(a.split("=", 1)))
+        elif re.fullmatch(valued, a) and k < len(args):
+            opts.append((a, args[k]))
+            k += 1
+        else:
+            opts.append((a, ""))
+    return opts, rest
+
+
+# Per program: the options that take a value (so it isn't taken for a file).
+VALUED = {
+    "sed": r"-[nErsuz]*[efl]|--expression|--file|--line-length",
+    "perl": r"-(?![mM])[a-zA-Z0-9]*[eE]|-I", "ruby": r"-[a-zA-Z0-9]*e|-[rI]",
+    "truncate": r"-[co]*[sr]|--size|--reference", "touch": r"-[acmh]*[rdt]|--reference|--date|--time",
+    "shred": r"-[a-z]*[ns]|--iterations|--size",
+    "cp": r"-[a-zA-Z]*[tS]|--target-directory|--suffix", "mv": r"-[a-zA-Z]*[tS]|--target-directory|--suffix",
+    "ln": r"-[a-zA-Z]*[tS]|--target-directory|--suffix",
+    "install": r"-[a-zA-Z]*[tSmog]|--target-directory|--suffix|--mode|--owner|--group",
+    "rsync": r"-[a-zA-Z]*[efTBM]|--(rsh|filter|exclude|include|exclude-from|include-from|files-from|temp-dir|"
+             r"backup-dir|suffix|max-size|min-size|bwlimit|timeout|port|rsync-path|chmod|chown|log-file|out-format|"
+             r"compare-dest|copy-dest|link-dest|partial-dir|password-file|block-size|info|debug)",
+    "git restore": r"-[SWq]*s|--source|--pathspec-from-file",
+    "git checkout": r"-[bB]|--orphan|--conflict|--pathspec-from-file",
+}
+IN_PLACE = {"sed": r"-[nErsuz]*i.*|--in-place", "perl": r"-[0-9aclnpsStTuUwWX]*i.*", "ruby": r"-[0-9alnpsSwW]*i.*"}
+
+
+def written(c):
+    """[(absolute path, kind)] of what a simple command writes or deletes (kinds: `touched`).
+    What can't be read (a variable, another command's output) is left out."""
+    out, a, where = [], c.argv, c.cwd
+    b = os.path.basename(a[0]) if a else ""
+    if b == "git" and where is not False:
+        where = folder_of(c)
+        where = False if "$" in where or SUB.search(where) else where
+
+    def at(p):
+        return None if not p or "$" in p or "\0" in p or SUB.search(p) else absolute(p, where)
+
+    def add(paths, kind):
+        for p in map(at, paths):
+            if p:
+                out.append((p, kind))
+                if "folder" not in (kind, kind[0]) and os.path.islink(p):  # writing through a link; rm removes the link
+                    out.append((os.path.realpath(p), kind))
+
+    def into(sources, dest, tree):
+        """Copies or moves `sources` to `dest`: if it's a folder, to dest/<name of each one>."""
+        d = at(dest)
+        if not d:
+            return
+
+        def kind_of(kind, src):
+            """With its source, if it can be read now: then only what it holds lands. If it can't
+            (a variable, a remote, not there yet) or rsync also deletes, anything may."""
+            if not tree or not src or not os.access(src, os.R_OK | os.X_OK) or (b == "rsync" and has(r"--del.*")):
+                return kind if tree else "file"
+            return kind, src
+        if not (len(sources) > 1 or dest.endswith("/") or os.path.isdir(d)):
+            add([d], kind_of("folder", at(sources[0]) if sources else None))
+            return
+        for s in sources:
+            contents = s.endswith("/") if b == "rsync" else False
+            full, name = at(s), os.path.basename(s.rstrip("/"))
+            names = [name]
+            if full and re.search(r"[*?\[]", name):  # what it matches now; if nothing yet, the pattern
+                names = [os.path.basename(x) for x in glob.glob(full)[:500]] or names
+            for n in names:
+                src = full and (full if n == name else os.path.join(os.path.dirname(full), n))
+                if contents or n in ("", ".", ".."):
+                    add([d] if tree else [], kind_of("merge", src))
+                else:
+                    add([os.path.join(d, n)], kind_of("folder", src))
+
+    add([d for op, d in c.redir if ">" in op], "file")
+    if not a:
+        return out
+    args = [y for x in a[1:] if x for y in braces(x)]
+    if b == "git":
+        verb, args = (args[0], args[1:]) if args else ("", [])
+        opts, rest = options(args, VALUED.get(f"git {verb}", "(?!)"))
+        if verb in ("rm", "mv") and not any(re.fullmatch(r"-n|--dry-run", o) for o, _ in opts):
+            add(rest if verb == "rm" else rest[:-1], "folder")
+            if verb == "mv" and len(rest) > 1:
+                into(rest[:-1], rest[-1], True)
+        elif verb == "restore":
+            rev = next((v or o[2:] for o, v in opts if re.match(r"-[SWq]*s|--source$", o)), "HEAD")
+            add(rest if other_version(rev) else [], "merge")
+        elif verb == "checkout":
+            if "--" in args:
+                k = args.index("--")
+                revs, paths = options(args[:k], VALUED["git checkout"])[1], args[k + 1:]
+            else:
+                revs, paths = rest[:1], rest[1:]
+                if revs and os.path.lexists(at(revs[0]) or "/"):
+                    revs = []  # `git checkout a.txt b.txt`: files, not a version
+            add(paths if revs and other_version(revs[0]) else [], "merge")
+        return out
+    opts, rest = options(args, VALUED.get(b, "(?!)"))
+
+    def has(regex):
+        return any(re.fullmatch(regex, o) for o, _ in opts)
+    if b in IN_PLACE:
+        if has(IN_PLACE[b]):
+            script = has(r"-[nErsuz]*[ef]|--expression|--file" if b == "sed" else r"-[a-zA-Z0-9]*[eE]")
+            add(rest if script else rest[1:], "file")
+    elif b in ("tee", "truncate", "touch"):
+        add(rest, "file")
+    elif b == "dd":
+        add([x[3:] for x in rest if x.startswith("of=")], "file")
+    elif b in ("rm", "unlink", "shred"):
+        add(rest, "folder")
+    elif b in ("cp", "mv", "ln", "install", "rsync"):
+        if (b == "install" and has(r"-[a-zA-Z]*d|--directory")) or (
+                b == "rsync" and has(r"-[a-zA-Z]*n[a-zA-Z]*|--dry-run")):
+            return out
+        dest = next((v for o, v in opts if re.fullmatch(r"-[a-zA-Z]*t|--target-directory", o) and v), None)
+        if dest is None and b == "ln" and len(rest) == 1:
+            dest = "."
+        elif dest is None and len(rest) > 1:
+            rest, dest = rest[:-1], rest[-1]
+        if b == "mv":
+            add(rest if dest else [], "folder")
+        if dest:
+            into(rest, dest, b in ("mv", "rsync") or has(r"-[a-zA-Z]*[rRa][a-zA-Z]*|--recursive|--archive"))
+    return out
+
+
+def other_version(rev):
+    """Does taking files from `rev` change them? Not from HEAD or the main branch: that's how a
+    core file changed by mistake is put back. An unreadable one passes."""
+    return not (rev in ("HEAD", "@", MAIN_BRANCH, f"origin/{MAIN_BRANCH}") or "$" in rev or SUB.search(rev))
+
+
+def write_targets(d, root):
+    """[(path relative to its checkout, kind)] of everything the call writes or deletes."""
+    tool, inp = d.get("tool_name", ""), d.get("tool_input") or {}
+    if tool in EDIT_TOOLS:
+        raw = inp.get("file_path") or inp.get("notebook_path") or ""
+        found = [(absolute(raw, None), "file"), (resolved(raw), "file")] if raw else []
+    elif tool == "Bash":
+        found = [w for c in readable_commands(inp.get("command", "")) for w in written(c)]
+    else:
+        return []
+    return [(project_rel(p, root), kind) for p, kind in dict.fromkeys(found)]
+
+
+def core_write(d, root, targets=None):
+    """The reason if the call writes or deletes a core file; otherwise None."""
+    targets = write_targets(d, root) if targets is None else targets
+    core = core_files(root) if targets else set()
+    for rel, kind in targets:
+        f = touched(rel, kind, core)
+        if f:
+            return (f"«{f}» is a core file, locked in this project. Change it in sdd-base "
+                    f"({sdd_config.SOURCE}) and bring it with scripts/sdd-update.sh; if only this project "
+                    "needs a different rule, write it in AGENTS.md «Exceptions».")
+    return None
+
+
+def decide(d, perms, root, main_rule=True, base=None):
     """→ None if allowed; otherwise the reason. Pure: the self-test calls it in-process too.
     `main_rule=False` (only the self-test, `--no-main-rule`): its per-role cases mustn't depend
-    on whether the root is the main checkout (CI) or a worktree (local)."""
+    on whether the root is the main checkout (CI) or a worktree (local). `base`: is this
+    sdd-base? None = ask git, and only when a core file is about to be written."""
     agent = d.get("agent_type") or ""
     tool, inp = d.get("tool_name", ""), d.get("tool_input") or {}
     CTX["root"], CTX["cwd"] = root, os.path.realpath(d.get("cwd") or root)
@@ -708,10 +1057,17 @@ def decide(d, perms, root, main_rule=True):
         reason = main_checkout_off_main(inp.get("command", ""))
         if reason:
             return reason
+    targets = write_targets(d, root)
+    reason = core_write(d, root, targets)
+    if reason and not (sdd_config.is_base(root) if base is None else base):
+        return reason
     if not d.get("agent_id") and not agent:
         return None  # main session
     if perms is None:
-        return "no valid .claude/permissions.json: without it no subagent acts (tell the orchestrator)."
+        return (f"no valid .claude/permissions.json, or its additions in {sdd_config.FILE} «guard» are invalid: "
+                "without them no subagent acts (tell the orchestrator).")
+    if any(touched(rel, kind, {sdd_config.FILE}) for rel, kind in targets):
+        return CONFIG_REASON
     roles = perms["roles"]
     role = roles.get(agent, roles["*"])
     role = roles[role] if isinstance(role, str) else role
@@ -745,13 +1101,23 @@ def decide(d, perms, root, main_rule=True):
 
 
 def main():
-    path = sys.argv[sys.argv.index("--permissions") + 1] if "--permissions" in sys.argv else PERMISSIONS
+    def flag(name, default=None):
+        return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
     try:
         d = json.load(sys.stdin)
     except Exception:
         sys.exit(0)
+    CALL.update(d)
     root = os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
-    reason = decide(d, load(path), root, main_rule="--no-main-rule" not in sys.argv)
+    perms = None
+    if d.get("agent_id") or d.get("agent_type"):  # the main session has no permissions to read
+        try:  # the settings next to this hook, like the permissions: the ones that govern
+            perms = load(flag("--permissions", PERMISSIONS),
+                         sdd_config.load(os.path.join(HERE, "..", ".."), flag("--config")))
+        except sdd_config.ConfigError:
+            pass
+    base = {"yes": True, "no": False}.get(flag("--base"))
+    reason = decide(d, perms, root, main_rule="--no-main-rule" not in sys.argv, base=base)
     if reason:
         who = d.get("agent_type") or ("subagent" if d.get("agent_id") else "main session")
         print(f"[guard · {who}] Blocked: {reason}", file=sys.stderr)

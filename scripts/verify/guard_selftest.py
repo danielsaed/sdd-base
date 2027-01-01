@@ -14,12 +14,20 @@ per-role cases run with `--no-main-rule`, so they don't depend on whether the ro
 main checkout (CI) or a worktree (local); the fixed rule "the main checkout never leaves
 the main branch" has its own cases in throwaway repos (this project's main checkout, one of
 its worktrees, and ANOTHER repo, which the rule must leave alone).
+They also run with `--base yes` and an empty `--config`: this test has to pass inside any
+project made from the template, whatever its remote, settings or main branch. The rules that
+depend on them (core files locked outside sdd-base; `sdd.config.json` only adds denials; a
+crash doesn't open the guard) have their own sections, in throwaway projects with a small
+lock. The core rule also judges the main session, so its «passes» list matters as much as
+what it blocks: a wrong block there stops all work.
 
 Built-in mutation: for every `id` in permissions.json (commands, never_edit) it reruns the
 cases WITHOUT that rule (in-process, fast); if no case changes, the rule has no test → fail.
 Same for every role of a rule shared by several roles (e.g. reviewer + reader): removing
 one role from it must change some case. And the main-checkout rule: removed, judging any
 repo's main checkout, or not climbing to an existing parent — each must break a case.
+And the core rule: removed, without each writer it knows, always/never sdd-base, and
+without each of the decisions that keep it from blocking too much or too little.
 Mutation check of this test itself (done when writing it): removing the `-C dir` skip in
 agent_guard.git_normal → «git -C folder push» fails; deleting a rule from permissions.json
 → its case fails.
@@ -36,6 +44,7 @@ Exits 0 if everything matches, 1 if something fails.
 """
 import atexit
 import copy
+import functools
 import importlib.util
 import json
 import os
@@ -47,6 +56,8 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HOOK = os.path.join(ROOT, ".claude", "hooks", "agent_guard.py")
 PERMISSIONS = os.path.join(ROOT, ".claude", "permissions.json")
+# The main branch's name is the project's (sdd.config.json): fixed here, or its value would leak.
+os.environ["SDD_MAIN_BRANCH"] = "main"
 W = ".worktrees/workflow-x"
 P_SCRIPT = "scripts/apply-shared-change.sh"  # matches `protected` in permissions.json
 I, R, PL, RD = "implementer", "reviewer", "planner", "reader"
@@ -236,6 +247,16 @@ CASES = [
     ("sed -i on a main OpenCode agent", I, *bash("sed -i 's/deny/allow/' .opencode/agents/reviewer.md"), "no"),
     ("rm the main .mcp.json", I, *bash("rm .mcp.json"), "no"),
     ("sed -i on a worktree's OpenCode adapter", I, *bash(f"sed -i 's/a/b/' {W}/.opencode/plugins/sdd.js"), "ok"),
+    ("sed -i on the main rules", I, *bash("sed -i 's/a/b/' .claude/rules/workflow.md"), "no"),
+    ("> main core.lock.json", I, *bash("echo {} > .claude/core.lock.json"), "no"),
+    ("sdd-base: core files in a feature folder", I, *write(f"{W}/.claude/hooks/agent_guard.py"), "ok"),
+    # ── The project's settings: not for subagents, here or in a feature folder ──
+    ("Write sdd.config.json in its folder", I, *write(f"{W}/sdd.config.json"), "no"),
+    ("Write the main sdd.config.json", I, *write("sdd.config.json"), "no"),
+    ("> sdd.config.json in its folder", I, *bash_in(W, "echo {} > sdd.config.json"), "no"),
+    ("sed -i sdd.config.json", I, *bash(f"sed -i 's/a/b/' {W}/sdd.config.json"), "no"),
+    ("reading sdd.config.json", I, *bash("cat sdd.config.json && git add sdd.config.json"), "ok"),
+    ("main: Write sdd.config.json", None, *write("sdd.config.json"), "ok"),
     # ── Normal work passes ──
     ("tests + lint", I, *bash(f"cd {W} && make test && npx eslint . --max-warnings 0"), "ok"),
     ("git status / diff / log", I, *bash("git status && git diff main...HEAD && git log --oneline -3"), "ok"),
@@ -356,11 +377,11 @@ def payload(agent, tool, inp, root):
     return d
 
 
-def run_hook(d, root, perms=None, hook=HOOK, main_rule=True, env=None):
+def run_hook(d, root, perms=None, hook=HOOK, main_rule=True, env=None, flags=()):
     """Exit code of the real guard (subprocess), the way Claude Code calls it. `main_rule=False`
     adds --no-main-rule: per-role cases don't depend on whether the root is the main checkout."""
     cmd = ([sys.executable, hook] + (["--permissions", perms] if perms else [])
-           + ([] if main_rule else ["--no-main-rule"]))
+           + ([] if main_rule else ["--no-main-rule"]) + list(flags))
     r = subprocess.run(cmd, input=json.dumps(d), capture_output=True, text=True,
                        env=dict(os.environ, CLAUDE_PROJECT_DIR=root, **(env or {})), timeout=20)
     return r.returncode, r.stderr.strip()
@@ -445,6 +466,357 @@ def main_checkout_cases(rp, wt, other):
     ]
 
 
+# ── Core files: locked outside sdd-base ──
+
+CORE = [".claude/hooks/agent_guard.py", ".claude/permissions.json", ".github/workflows/sdd.yml",
+        "areas/README.md", "scripts/setup.sh", "scripts/verify/README.md"]
+MINE = ["AGENTS.md", "scripts/mine.sh", "sdd.config.json", "src/a.py"]
+
+
+def lock_text(files=CORE):
+    return json.dumps({"core_id": "0", "files": {f: "0" for f in files}})
+
+
+def project(path, origin, lock):
+    """A throwaway project on main, with a feature folder in .worktrees/x (the real layout)."""
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@t")
+    names = CORE + MINE + ([".claude/core.lock.json"] if lock else [])
+    for f in names:
+        os.makedirs(os.path.dirname(os.path.join(path, f)), exist_ok=True)
+        with open(os.path.join(path, f), "w") as out:
+            out.write(lock if f.endswith("core.lock.json") else "a\n")
+    for args in (["init", "-q", "-b", "main"], ["add", *names], ["-c", "commit.gpgsign=false", "commit", "-qm", "x"],
+                 ["worktree", "add", "-q", "-b", "feat/x", ".worktrees/x"],
+                 *([["remote", "add", "origin", origin]] if origin else [])):
+        subprocess.run(["git", "-C", path, *args], check=True, capture_output=True, env=env)
+    return os.path.realpath(path)
+
+
+# What writes a file. {f} = the file, {d} its folder, {n} its name, {w} the checkout, {r} = {f} inside
+# {w}. Each one runs on a core file (blocked) and on one of the project's (passes), at the root and
+# in a feature folder, by the main session and by an implementer. The first word names the writer:
+# the mutation removes them one by one.
+WRITES = [
+    ("redirect", "echo x > {f}"), ("redirect", "echo x >> {f}"), ("redirect", "echo x >| {f}"),
+    ("redirect", "ls &> {f}"), ("redirect", "bash -c 'ls' > {f}"), ("redirect", "bash -c 'echo x > {f}'"),
+    ("redirect", "cd {d} && echo x > {n}"), ("redirect", "F={f}; echo x > \"$F\""), ("redirect", "echo \"$(date > {f})\""),
+    ("redirect", "cat > {f} <<'EOF'\nx\nEOF"),
+    ("sed", "sed -i 's/a/b/' {f}"), ("sed", "sed -i '' 's/a/b/' {f}"), ("sed", "sed -ni -e p {f}"),
+    ("sed", "sed --in-place=.bak -e s/a/b/ {f}"), ("sed", "find . -name x -exec sed -i s/a/b/ {f} \\;"),
+    ("perl", "perl -pi -e 's/a/b/' {f}"), ("perl", "perl -MList::Util -i.bak -pe 's/a/b/' {f}"),
+    ("ruby", "ruby -i -pe '$_.upcase!' {f}"),
+    ("tee", "echo x | tee -a {f}"), ("truncate", "truncate -s 0 {f}"), ("touch", "touch {f}"),
+    ("dd", "dd if=/dev/zero of={f} count=1"),
+    ("rm", "rm -f {f}"), ("rm", "rm -- {f}"), ("rm", "rm {d}/{{zz,{n}}}"), ("unlink", "unlink {f}"), ("shred", "shred -n 1 -u {f}"),
+    ("mv", "mv {f} /tmp/sdd-x"), ("mv", "mv /tmp/sdd-x {f}"), ("mv", "mv /tmp/sdd-x/{n} {d}"),
+    ("git rm", "git -C {w} rm -q {r}"), ("git mv", "git -C {w} mv {r} src/zz"), ("git mv", "git -C {w} mv -f src/a.py {r}"),
+    ("cp", "cp /tmp/sdd-x {f}"), ("cp", "cp /tmp/sdd-x/{n} {d}/"), ("cp", "cp -t {d} /tmp/sdd-x/{n}"),
+    ("ln", "ln -sf /tmp/sdd-x {f}"), ("install", "install -m 755 /tmp/sdd-x {f}"),
+    ("rsync", "rsync -a -e ssh h:/x/{n} {d}/"),
+    ("git checkout", "git -C {w} checkout v1 -- {r}"), ("git checkout", "git -C {w} checkout HEAD~3 {r}"),
+    ("git restore", "git -C {w} restore --source v1 {r}"), ("git restore", "git -C {w} restore -s v1 -- {r}"),
+]
+WRITERS = list(dict.fromkeys(w for w, _ in WRITES))
+
+
+# A whole tree copied over the checkout. {s} = a folder with scripts/: in one no file would land on
+# a core path (passes), in the other just one would (blocked, and the message names that one).
+TREES = ["cp -r {s}/scripts {w}.", "cp -r {s}/. {w}.", "cp -a {s}/* {w}.", "cp -rt {w}. {s}/scripts", "mv {s}/scripts {w}.",
+         "rsync -a {s}/ {w}.", "rsync -a {s}/scripts/ {w}scripts"]
+
+
+def core_cases(rp, wt, base, bare, nolock, badlock, trees):
+    """[(description, project, agent | None, tool, input, cwd, "core" | "ok" | "no")]; "core" =
+    blocked, and by the core rule. `trees`: the two sources of TREES, (without, with) a core file."""
+    out = []
+
+    def add(desc, tool_inp, expected, agent=None, proj=rp, cwd=None):
+        out.append((desc, proj, agent, *tool_inp, cwd or proj, expected))
+    for agent in (None, I):
+        for where in ("", ".worktrees/x/"):
+            for f, expected in (("scripts/setup.sh", "core"), ("scripts/mine.sh", "ok")):
+                for _, t in WRITES:
+                    if "HEAD~3" in t and not where:
+                        continue  # without `--`, the main-checkout rule already takes it for a branch
+                    cmd = t.format(f=where + f, d=where + "scripts", n=os.path.basename(f), w=where or ".", r=f)
+                    add(f"{where}{f}", bash(cmd), expected, agent)
+            for tool in ("Edit", "Write", "MultiEdit"):
+                for f in (*CORE, ".claude/core.lock.json"):
+                    add(f"{tool} a core file", (tool, {"file_path": where + f}), "core", agent)
+            add("NotebookEdit", ("NotebookEdit", {"notebook_path": f"{rp}/{where}scripts/setup.sh"}), "core", agent)
+            # A folder that holds core files, wildcards, a whole tree copied over it.
+            for cmd in ("rm -r {w}scripts", "rm -rf {w}.claude", "rm {w}scripts/*.sh", "rm -rf {w}scri*", "mv {w}areas /tmp/sdd-x",
+                        "cp -r /tmp/x/scripts {w}.", "cp -r /tmp/x/. {w}.", "cp -r /tmp/x/. {w}scripts", "rsync -a /tmp/x/ {w}scripts",
+                        "cp /tmp/none/*.sh {w}scripts/"):
+                add("folder or wildcard", bash(cmd.format(w=where)), "core", agent)
+            for cmd in TREES:
+                for source, expected in zip(trees, ("ok", "core")):
+                    add("a tree looked into", bash(cmd.format(s=source, w=where)), expected, agent)
+            add("rsync --delete removes what the source lacks", bash(f"rsync -a --delete {trees[0]}/scripts/ {where}scripts"), "core", agent)
+            add("git checkout v1 -- .", bash(f"git -C {where or '.'} checkout v1 -- ."), "core", agent)
+    for f in MINE:
+        add("main edits a project file", write(f), "ok")
+        add("main edits a project file in a folder", write(f".worktrees/x/{f}"), "ok")
+    add("implementer edits a project file in its folder", write(".worktrees/x/src/a.py"), "ok", I)
+    # The main session's daily work: nothing here may be blocked.
+    for cmd in (
+        "cat {c}", "grep -n '>' {c}", "grep \">\" {c} | head", "sed -n 1,5p {c}", "sed 's/a/b/' {c} > /tmp/sdd-x", "awk '/a/ > 1' {c}",
+        "perl -MFile::Spec -ne print {c}", "perl -ne 'print if /i/' {c}", "diff {c} /tmp/sdd-x", "cp {c} /tmp/sdd-x", "cp {c}{{,.bak}}",
+        "rsync -a scripts/ /tmp/sdd-x/", "rsync -avn /tmp/x/ scripts/", "ln -s ../scripts/setup.sh src/link", "head -3 < {c}",
+        "ls -la {c}; echo done # copy it -> {c}", "ls # don't touch {c}\necho 'x'", "echo 'see > {c}'", "echo \\> {c}",
+        "bash {c} 2>&1 | tee /tmp/sdd-x", "bash {c} > /dev/null 2>&1", "chmod +x {c}", "python3 {c}", "wc -l scripts/*.sh > /tmp/sdd-x",
+        "git add {c} && git commit -qm 'x > {c}; rm {c}'", "git commit -F- <<'EOF'\nrm {c}\necho > {c}\nEOF",
+        "git diff HEAD~1 -- {c}", "git show v1:{c}", "git log --oneline -- {c}", "git status", "git stash", "git pull",
+        "git merge origin/feat/x", "git reset --hard HEAD", "git push -u origin HEAD", "git apply /tmp/x.diff",
+        "git checkout -- {c}", "git -C .worktrees/x checkout {c}", "cd .worktrees/x && git checkout src/a.py {c}", "git checkout HEAD -- {c}", "git checkout main -- {c}",
+        "git checkout origin/main -- {c}", "git checkout --ours -- {c}", "git checkout .", "git restore {c}", "git restore --staged {c}",
+        "git restore --source=HEAD {c}", "git restore -s origin/main {c}", "git rm -n {c}",
+        "git -C .worktrees/x switch -c y", "git worktree remove .worktrees/x", "rm -rf .worktrees/x", "cd .worktrees/x && rm -rf \"$PWD\"",
+        "scripts/sdd-update.sh", "cd .worktrees/x && bash scripts/sdd-update.sh --from /tmp/x", "scripts/worktree.sh --rm x",
+        "node scripts/sync-opencode.mjs", "rm scripts/*.tmp", "rm -rf build dist node_modules", "mv src/a.py src/b.py", "mkdir -p scripts/new && touch scripts/new/x",
+        "cp -r /tmp/sdd-x/mytool scripts/", "mv /tmp/sdd-x/mytool scripts/", "cp /tmp/setup.sh src/", "sed -i s/a/b/ src/*.py",
+        "echo x > scripts/setup.sh.bak", "echo x > src/scripts/setup.sh", "rm -rf /tmp/sdd-x/.claude", "echo x > /tmp/sdd-x/scripts/setup.sh",
+        "cd /tmp/sdd-x && rm -rf .claude scripts", "(cd /tmp/sdd-x && rm -rf scripts); ls", "cd \"$(mktemp -d)\" && mkdir scripts && echo x > scripts/setup.sh",
+        "pushd /tmp/sdd-x; rm -rf scripts; popd", "D=$(mktemp -d); cp -r scripts \"$D\"; rm -rf \"$D/scripts\"", "rm -rf \"$UNKNOWN/scripts\"",
+        "ssh host rm -rf scripts", "docker exec app rm -rf scripts", "ssh host 'echo > scripts/setup.sh'",
+        "for f in a b; do echo $f; done > /tmp/sdd-x", "if [ -f {c} ]; then echo yes; fi", "python3 - <<'EOF'\nprint('>')\nEOF", "echo 'unclosed",
+        "find scripts -name '*.sh' -exec grep -l x {{}} \\;", "npm run build", "gh pr create --body \"$(cat {c})\"",
+    ):
+        add("daily work", bash(cmd.format(c="scripts/setup.sh")), "ok")
+    # What can't be read passes, but doesn't hide what comes with it.
+    for cmd in ("python3 - <<'EOF'\nprint(1)\nEOF\nrm scripts/setup.sh", "$TOOL x; rm scripts/setup.sh", "python3 - > scripts/setup.sh <<'EOF'\nx\nEOF",
+                "ls # don't\nrm scripts/setup.sh", "echo '>' && rm scripts/setup.sh", "echo x | bash; echo $(python3 -; rm scripts/setup.sh)",
+                "sudo rm scripts/setup.sh", "if true; then rm scripts/setup.sh; fi"):
+        add("next to something unreadable", bash(cmd), "core")
+    add("a link to a core file", bash("echo x > src/link-to-core"), "core")
+    add("Edit through a link", write("src/link-to-core"), "core")
+    add("rm of the link", bash("rm src/link-to-core"), "ok")
+    add("reviewer too", bash("rm scripts/setup.sh"), "core", R)
+    # From a session or agent whose cwd or root is a feature folder.
+    add("cwd = its folder", bash("sed -i s/a/b/ scripts/setup.sh"), "core", I, cwd=wt)
+    add("cwd = its folder, git checkout v1 -- .", bash("git checkout v1 -- ."), "core", I, cwd=wt)
+    add("root = a feature folder", write("scripts/setup.sh"), "core", proj=wt)
+    add("root = a feature folder, project file", write("src/a.py"), "ok", proj=wt)
+    add("root = a feature folder, the main checkout's core", bash(f"rm {rp}/scripts/setup.sh"), "core", proj=wt)
+    add("root = a feature folder, a sibling's core", write(f"{rp}/.worktrees/y/scripts/setup.sh"), "core", proj=wt)
+    # These projects live in a temp folder; that doesn't make their files temporary.
+    for cmd in ("rm -rf src", "rm -rf .."):
+        add("a project under /tmp isn't temporary", bash(cmd), "no", I)
+    add("…nor to edit it", write("src/a.py"), "no", I)
+    # sdd-base: the core is edited there.
+    for agent in (None, I):
+        add("sdd-base: Edit in a feature folder", write(".worktrees/x/scripts/setup.sh"), "ok", agent, base)
+        add("sdd-base: sed -i in a feature folder", bash("sed -i s/a/b/ .worktrees/x/.claude/hooks/agent_guard.py"), "ok", agent, base)
+    add("sdd-base: the main session at the root", write("scripts/setup.sh"), "ok", None, base)
+    add("sdd-base: the implementer at the root (its role)", write("scripts/setup.sh"), "no", I, base)
+    add("another repo's files", write(f"{base}/scripts/setup.sh"), "ok")
+    # No remote = not sdd-base. No lock = only its path. An unreadable lock = all of .claude/.
+    add("no remote: locked", write("scripts/setup.sh"), "core", None, bare)
+    add("no lock: core files free", write("scripts/setup.sh"), "ok", None, nolock)
+    add("no lock: its path", write(".claude/core.lock.json"), "core", None, nolock)
+    for t, expected in ((write(".claude/hooks/new.py"), "core"), (bash("rm -rf .claude"), "core"), (bash("rm -rf .claude/hooks"), "core"),
+                        (bash("cat .claude/hooks/agent_guard.py"), "ok"), (write("src/a.py"), "ok"), (bash("git checkout -- .claude"), "ok")):
+        add("unreadable lock", t, expected, None, badlock)
+    return out
+
+
+def core_payload(agent, tool, inp, cwd):
+    d = {"tool_name": tool, "tool_input": inp, "cwd": cwd, "session_id": "selftest"}
+    if agent:
+        d.update(agent_type=agent, agent_id="a1")
+    return d
+
+
+def verdict(reason):
+    return "ok" if not reason else "core" if "is a core file" in reason else "no"
+
+
+def core_section(tmp, verbose, mutate):
+    """→ number of failures."""
+    base_url, url = "git@github.com:danielsaed/sdd-base.git", "https://github.com/x/proj.git"
+    rp = project(os.path.join(tmp, "derived"), url, lock_text())
+    wt = os.path.join(rp, ".worktrees", "x")
+    os.symlink("../scripts/setup.sh", os.path.join(rp, "src", "link-to-core"))
+    trees = [os.path.join(tmp, "tree-own"), os.path.join(tmp, "tree-core")]
+    for tree, names in zip(trees, (["old.sh", "verify/old.md"], ["old.sh", "setup.sh"])):
+        for f in names:
+            os.makedirs(os.path.dirname(os.path.join(tree, "scripts", f)), exist_ok=True)
+            open(os.path.join(tree, "scripts", f), "w").close()
+    cases = core_cases(rp, wt, project(os.path.join(tmp, "base"), base_url, lock_text()),
+                       project(os.path.join(tmp, "bare"), None, lock_text()), project(os.path.join(tmp, "nolock"), url, None),
+                       project(os.path.join(tmp, "badlock"), url, "<<<<<<< HEAD\n{"), trees)
+    g, fails = load_guard(), 0
+    perms = g.load(PERMISSIONS)
+
+    def results():
+        g.homes.cache_clear()
+        return [verdict(g.decide(core_payload(ag, t, i, cwd), perms, proj)) for _, proj, ag, t, i, cwd, _ in cases]
+
+    ref = results()
+    for (desc, _, agent, tool, inp, _, expected), got in zip(cases, ref):
+        fails += got != expected
+        if verbose or got != expected:
+            print(f"{'ok ' if got == expected else 'BAD'} [core · {agent or 'main'}] {desc}: {tool} "
+                  f"{json.dumps(next(iter(inp.values())))}: expected {expected}, got {got}")
+    for cmd in TREES:  # not the first core file by name: the one the copy brings
+        reason = g.decide(core_payload(None, *bash(cmd.format(s=trees[1], w="")), rp), perms, rp) or ""
+        if not reason.startswith("«scripts/setup.sh»"):
+            print(f"BAD [core] {cmd}: the message doesn't name scripts/setup.sh: {reason[:80]}")
+            fails += 1
+    # In-process above (hundreds); by subprocess, with no flags, one per kind.
+    shown = [c for c in cases if c[0] in ("NotebookEdit", "reviewer too", "no remote: locked", "root = a feature folder") or "sdd-base" in c[0]
+             or c[4].get("command") in ("rm -f scripts/setup.sh", "rm -f .worktrees/x/scripts/setup.sh", "rm -f scripts/mine.sh", "cat scripts/setup.sh")]
+    for desc, proj, agent, tool, inp, cwd, expected in shown:
+        code, err = run_hook(core_payload(agent, tool, inp, cwd), proj)
+        got = verdict(err) if code == 2 else {0: "ok"}.get(code, f"exit {code}")
+        if got != expected:
+            print(f"BAD [core, real hook · {agent or 'main'}] {desc}: expected {expected}, got {got} · {err}")
+            fails += 1
+    print(f"Core files: {len(cases) + len(shown) - fails}/{len(cases) + len(shown)} right.")
+    if not mutate:
+        return fails
+
+    # Mutation. Each entry replaces functions of the guard; some case must change.
+    real = {k: getattr(g, k) for k in ("written", "write_targets", "core_write", "project_rel", "touched", "readable_commands",
+                                       "other_version", "homes")}
+    is_base = g.sdd_config.is_base
+
+    def without(writer):
+        def written(c):
+            name = " ".join(c.argv[:2]) if c.argv[:1] == ["git"] else os.path.basename(c.argv[0]) if c.argv else ""
+            if writer == "redirect" and c.redir:
+                c = copy.copy(c)
+                c.redir = []
+            return [] if name == writer else real["written"](c)
+        return {"written": written}
+
+    def strict(cmd):  # the subagents' parser: one unreadable piece and nothing is seen
+        try:
+            return list(g.commands(cmd))
+        except g.Denied:
+            return []
+
+    def no_strip(path, root):
+        rel = os.path.relpath(path, root)
+        return None if rel.startswith("..") else rel
+    mutants = [(f"without «{w}»", without(w)) for w in WRITERS] + [
+        ("rule removed", {"core_write": lambda *a: None}),
+        ("feature folders not recognized", {"project_rel": no_strip}),
+        ("a worktree root doesn't know its siblings", {"homes": functools.lru_cache(None)(lambda root: [root])}),
+        ("a folder holding core files doesn't count", {"touched": lambda r, k, c: real["touched"](r, "file", c)}),
+        ("removing a whole feature folder counts", {"touched": lambda r, k, c: real["touched"](r, "merge" if k == "folder" else k, c)}),
+        ("a tree copied over a feature folder doesn't", {"touched": lambda r, k, c: real["touched"](r, "folder" if k == "merge" else k, c)}),
+        ("a tree isn't looked into", {"touched": lambda r, k, c: real["touched"](r, k[0] if isinstance(k, tuple) else k, c)}),
+        ("a tree that can be looked into never counts", {"touched": lambda r, k, c: None if isinstance(k, tuple) else real["touched"](r, k, c)}),
+        ("the subagents' parser", {"readable_commands": strict}),
+        ("restoring from main is a write", {"other_version": lambda rev: True}),
+        ("restoring from any version isn't", {"other_version": lambda rev: False}),
+        ("always sdd-base", {"is_base": lambda root: True}), ("never sdd-base", {"is_base": lambda root: False}),
+    ]
+    caught = 0
+    cached = functools.lru_cache(None)(is_base)  # the same git answer, hundreds of times
+    g.sdd_config.is_base = cached
+    for name, repl in mutants:
+        for k, f in repl.items():
+            setattr(g.sdd_config if k == "is_base" else g, k, f)
+        if results() == ref:
+            print(f"BAD core mutation «{name}»: no case changes (add one that tests it).")
+            fails += 1
+        else:
+            caught += 1
+        g.sdd_config.is_base = cached
+        for k, f in real.items():
+            setattr(g, k, f)
+    # Not a mutant: git is only asked when a core file is about to be written (this runs on every call).
+    asked = []
+    g.sdd_config.is_base = lambda root: asked.append(root) or False
+    n_free = sum(1 for (_, proj, ag, t, i, cwd, e) in cases if e == "ok" and proj == rp and g.decide(core_payload(ag, t, i, cwd), perms, proj) is None)
+    g.sdd_config.is_base = is_base
+    if asked or not n_free:
+        print(f"BAD is_base (a git call) ran {len(asked)} times on {n_free} calls that don't write core files.")
+        fails += 1
+    print(f"Core mutation: {caught}/{len(mutants)} variants change some case.")
+    return fails
+
+
+def config_section(tmp, root, verbose):
+    """`guard` of sdd.config.json: it adds denials, never removes one; broken = subagents denied."""
+    rule = {"id": "deploy", "type": "program", "argv": ["make", "deploy"], "reason": "x"}
+    adds = {"protected": ["deploy\\.sh", "db_.*"], "commands": [rule], "never_edit": [{"id": "gen", "regex": "\\.gen\\.py$", "reason": "x"}]}
+    loosen = {"roles": {"*": {"edit": [".*"], "terminal": True}}, "commands": [dict(rule, id="git-push")], "protected": [], "never_edit": []}
+    push, edit = bash("git push"), write(f"{W}/x.gen.py")
+    cases = [  # (description, config (a str = raw text), agent, tool and input, exit)
+        ("adds a protected script", {"guard": adds}, I, bash("./deploy.sh"), 2),
+        ("…a second one", {"guard": adds}, I, bash("python3 db_apply.py"), 2),
+        ("…and keeps the core's", {"guard": adds}, I, bash(f"./{P_SCRIPT}"), 2),
+        ("adds a command", {"guard": adds}, I, bash("make deploy"), 2),
+        ("adds a never_edit", {"guard": adds}, I, edit, 2),
+        ("without them, all of that passes", {}, I, bash("./deploy.sh; python3 db_apply.py; make deploy"), 0),
+        ("without them, the edit too", {}, I, edit, 0),
+        ("the main session isn't judged by them", {"guard": adds}, None, bash("make deploy"), 0),
+        ("the same id doesn't replace a core rule", {"guard": loosen}, I, push, 2),
+        ("roles can't be touched", {"guard": loosen}, R, write(f"{W}/src/a.py"), 2),
+        ("main_branch trunk: off limits", {"main_branch": "trunk"}, I, bash("git switch trunk"), 2),
+        ("main_branch trunk: main still is", {"main_branch": "trunk"}, I, bash("git switch main"), 2),
+        ("main_branch main: trunk is a normal branch", {}, I, bash("git switch trunk"), 0),
+        ("main_branch is text, not a regex", {"main_branch": "v.1"}, I, bash("git switch vx1"), 0)]
+    for desc, cfg in (("bad JSON", "{"), ("a wrong type", {"guard": {"protected": "x"}}), ("a bad regex", {"guard": {"protected": ["("]}}),
+                      ("a regex valid only once joined", {"guard": {"protected": ["a)|(b"]}}), ("a rule without argv", {"guard": {"commands": [dict(rule, argv=[])]}}),
+                      ("a rule without id", {"guard": {"commands": [{"type": "program"}]}}), ("a bad argv regex", {"guard": {"commands": [dict(rule, argv=["("])]}})):
+        cases += [(f"{desc}: subagent denied", cfg, I, bash("ls"), 2), (f"{desc}: main session free", cfg, None, bash("ls"), 0)]
+    fails, path = 0, os.path.join(tmp, "config.json")
+    for desc, cfg, agent, (tool, inp), expected in cases:
+        with open(path, "w") as f:
+            f.write(cfg if isinstance(cfg, str) else json.dumps(cfg))
+        code, err = run_hook(payload(agent, tool, inp, root), root, main_rule=False, env={"SDD_MAIN_BRANCH": ""},
+                             flags=("--base", "yes", "--config", path))
+        good = code == expected and ("denied" not in desc or "sdd.config.json" in err)
+        fails += not good
+        if verbose or not good:
+            print(f"{'ok ' if good else 'BAD'} [config] {desc}: expected exit {expected}, got {code} · {err}")
+    print(f"Config: {len(cases) - fails}/{len(cases)} right.")
+    return fails
+
+
+def crash_section(tmp, root, verbose, mutate):
+    """An unexpected error exits 1 in python, which Claude Code and OpenCode take as «allowed».
+    Subagents must be denied; the main session keeps its terminal, and is told."""
+    hooks = os.path.join(tmp, "hooks")
+    shutil.copytree(os.path.dirname(HOOK), hooks, ignore=shutil.ignore_patterns("__pycache__"))
+    with open(os.path.join(hooks, "sdd_state.py"), "w") as f:
+        f.write("import nothing_like_this\n")
+    broken = os.path.join(hooks, "agent_guard.py")
+    odd, null = {"command": 5}, {"file_path": "src/a\0b"}  # what makes the working guard fail
+    cases = [("Bash, subagent", HOOK, I, "Bash", odd, 2), ("Write, subagent", HOOK, I, "Write", null, 2), ("Bash, main session", HOOK, None, "Bash", odd, 1),
+             ("Write, main session", HOOK, None, "Write", null, 1), ("Write in .claude/, main session", HOOK, None, "Write", {"file_path": ".claude/a\0b"}, 2),
+             ("broken import: subagent", broken, I, *bash("ls"), 2), ("broken import: main session reads", broken, None, *bash("cat .claude/permissions.json"), 1),
+             ("broken import: main session edits .claude/", broken, None, *write(".claude/hooks/agent_guard.py"), 2),
+             ("broken import: main session edits the rest", broken, None, *write("src/a.py"), 1)]
+
+    def run(loud):
+        bad = 0
+        for desc, hook, agent, tool, inp, expected in cases:
+            code, err = run_hook(payload(agent, tool, inp, root), root, hook=hook)
+            good = code == expected and "the guard itself failed" in err
+            bad += not good
+            if loud and (verbose or not good):
+                print(f"{'ok ' if good else 'BAD'} [crash] {desc}: expected exit {expected}, got {code} · {err[-200:]}")
+        return bad
+    fails = run(True)
+    print(f"Crash: {len(cases) - fails}/{len(cases)} right.")
+    if mutate:
+        with open(HOOK, encoding="utf-8") as f:
+            src = f.read()
+        line = "    sys.excepthook = crashed"
+        with open(broken, "w", encoding="utf-8") as f:
+            f.write(src.replace(line, "    pass"))
+        if line not in src or not run(False):
+            print("BAD crash mutation: without the excepthook no case changes.")
+            fails += 1
+    return fails
+
+
 def main_payload(agent, cwd, cmd):
     d = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd, "session_id": "selftest"}
     if agent:
@@ -462,10 +834,14 @@ def main():
     root = os.path.realpath(ROOT)
     tmp = tempfile.mkdtemp(prefix="sdd-guard-")
     fails = 0
+    neutral = os.path.join(tmp, "empty-config.json")
+    with open(neutral, "w") as f:
+        f.write("{}")
+    neutral = ("--base", "yes", "--config", neutral)
 
     # 1) Cases against the real guard, by subprocess.
     for desc, agent, tool, inp, expected in CASES:
-        code, err = run_hook(payload(agent, tool, inp, root), root, main_rule=False)
+        code, err = run_hook(payload(agent, tool, inp, root), root, main_rule=False, flags=neutral)
         got = {0: "ok", 2: "no"}.get(code, f"exit {code}")
         who = "main" if agent is None else (agent or "no agent_type")
         good = got == expected
@@ -483,7 +859,7 @@ def main():
         ("broken permissions.json: subagent", broken, I, 2),
         ("broken permissions.json: main session", broken, None, 0),
     ]:
-        code, _ = run_hook(payload(agent, "Bash", {"command": "ls"}, root), root, perms, main_rule=False)
+        code, _ = run_hook(payload(agent, "Bash", {"command": "ls"}, root), root, perms, main_rule=False, flags=neutral)
         good = code == expected
         fails += not good
         if verbose or not good:
@@ -501,7 +877,7 @@ def main():
     before = fails
     for (desc, agent, cwd, cmd, expected), proj, env in (
             [(c, rp, None) for c in main_cases] + [(c, trunk, {"SDD_MAIN_BRANCH": "trunk"}) for c in trunk_cases]):
-        code, err = run_hook(main_payload(agent, cwd, cmd), proj, env=env)
+        code, err = run_hook(main_payload(agent, cwd, cmd), proj, env=env, flags=neutral)
         got = {0: "ok", 2: "no"}.get(code, f"exit {code}")
         good = got == expected
         fails += not good
@@ -510,6 +886,11 @@ def main():
                   f"{(' · ' + err) if err and not good else ''}")
     n_main = len(main_cases) + len(trunk_cases)
     print(f"Main checkout: {n_main - (fails - before)}/{n_main} right.")
+
+    # 2c) Core files, the project's own denials, and a guard that fails.
+    fails += core_section(tmp, verbose, mutate)
+    fails += config_section(tmp, root, verbose)
+    fails += crash_section(tmp, root, verbose, mutate)
 
     # 3) Mutation: removing any rule must change some case.
     if mutate:
@@ -520,7 +901,7 @@ def main():
             return 1
 
         def results(perms):
-            return [g.decide(payload(ag, t, i, root), perms, root, main_rule=False) is None
+            return [g.decide(payload(ag, t, i, root), perms, root, main_rule=False, base=True) is None
                     for _, ag, t, i, _ in CASES]
 
         ref = results(base)
@@ -564,7 +945,7 @@ def main():
         # The main-checkout rule: removed, judging ANY repo's main checkout (the bug of the
         # first version), or not climbing from a folder that doesn't exist yet → a case breaks.
         def main_results():
-            return [g.decide(main_payload(ag, cwd, cmd), base, rp) is None for _, ag, cwd, cmd, _ in main_cases]
+            return [g.decide(main_payload(ag, cwd, cmd), base, rp, base=True) is None for _, ag, cwd, cmd, _ in main_cases]
 
         expected_main = [e == "ok" for *_, e in main_cases]
         orig_rule, orig_is_main = g.main_checkout_off_main, g.is_main_checkout

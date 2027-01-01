@@ -16,11 +16,14 @@
 //   main: task → reviewer              → its tool list has the browser allowlist, no edit tool
 //   main ends with main dirty          → ONE closeout notice comes back as a message
 //   every main request carries the reminder in its system prompt; no subagent request does.
+//   AGENTS.md empty in the copy        → the rules (.claude/rules/workflow.md, through
+//                                        `instructions` in opencode.json) still reach main,
+//                                        reader and reviewer (a unique line added to them).
 //
 // Usage: node scripts/verify/opencode_e2e.mjs [-v]   (OPENCODE_BIN=… to pick the binary)
 // Exit 0 all good · 1 something fails · 2 can't be set up (no opencode, timeout).
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -28,12 +31,16 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const BIN = process.env.OPENCODE_BIN || "opencode";
+const RULES = ".claude/rules/workflow.md";
 const verbose = process.argv.includes("-v");
 const setupFail = (m) => { console.error(`✗ can't set up: ${m}`); process.exit(2); };
 if (spawnSync(BIN, ["--version"], { encoding: "utf8" }).status !== 0) setupFail(`no «${BIN}» on the PATH (npm i -g opencode-ai, or OPENCODE_BIN=…)`);
 
-// ── Throwaway repo: this working tree, committed on main ──
-const T = mkdtempSync(path.join(os.tmpdir(), "sdd-oc-e2e-"));
+// ── Throwaway repo: this working tree, committed on main, AGENTS.md empty ──
+// Under ~/.cache like claude_e2e.mjs: not a temp folder, where the guard lets writes through.
+const cache = path.join(os.homedir(), ".cache");
+mkdirSync(cache, { recursive: true });
+const T = mkdtempSync(path.join(cache, "sdd-oc-e2e-"));
 if (verbose) console.log(`· throwaway repo: ${T}`);
 const cleanup = () => { if (!process.env.KEEP) rmSync(T, { recursive: true, force: true }); };
 process.on("exit", cleanup);
@@ -42,6 +49,12 @@ const files = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--
 for (const f of files) {
   try { mkdirSync(path.dirname(path.join(T, f)), { recursive: true }); cpSync(path.join(ROOT, f), path.join(T, f)); } catch { /* deleted in the tree */ }
 }
+writeFileSync(path.join(T, "AGENTS.md"), "");
+const MARK = `E2E-RULES-MARK-${process.pid}-${Date.now()}`;
+if (existsSync(path.join(T, RULES))) appendFileSync(path.join(T, RULES), `\n${MARK}\n`); // never create it: missing must fail
+// What the generator writes from these sources, not what happens to be committed.
+const sync = spawnSync("node", ["scripts/sync-opencode.mjs"], { cwd: T, encoding: "utf8" });
+if (sync.status !== 0) setupFail(`sync-opencode.mjs failed in the copy:\n${sync.stderr}`);
 for (const f of readdirSync(path.join(T, ".opencode", "agents"))) { // subagents on the fake model too
   const p = path.join(T, ".opencode", "agents", f);
   writeFileSync(p, readFileSync(p, "utf8").replace(/^model: .*$/m, "model: fake/m"));
@@ -65,7 +78,7 @@ function decide(body) {
   log.push({ who, sys, tools, results: results.map((m) => text(m.content)), lastUser, turn: users.length });
   const call = (name, args) => ({ tool: { name, args } });
   if (who === "aux") return { text: "e2e" };
-  // `git add` is denied to the reader wherever the repo lives (a path rule wouldn't do: the throwaway repo is in /tmp).
+  // `git add` is denied to the reader wherever the repo lives, so this doesn't depend on any path rule.
   if (who === "reader") return results.length ? { text: "reader done" } : call("bash", { command: "git add stray.txt", description: "stage a file" });
   if (who === "reviewer") return { text: "APPROVED (e2e)" };
   if (lastUser !== "E2E-START") return { text: "Noted; waiting for the user (e2e)." };
@@ -163,6 +176,10 @@ const notices = turns.filter((t) => t.includes("[SDD flow] Before finishing"));
 ok(notices.length >= 1 && notices[0].includes("UNCOMMITTED changes on main"), "the closeout notice came back as a message (dirty main)");
 ok(!turns.some((t, i) => i && t.includes("[SDD flow]") && turns[i - 1].includes("[SDD flow]")), `…once per turn, never twice in a row (turns: ${turns.map((t) => t.slice(0, 14)).join(" | ")})`);
 ok(turns.some((t) => /^\[background\] job .*finished, exit 0[\s\S]*bg-ok/.test(t)), "bg_run: its end came back as a message with exit code and log");
+for (const [who, l] of [["main", main], ["reader", reader], ["reviewer", reviewer]]) {
+  const n = l.filter((r) => r.sys.includes(MARK)).length;
+  ok(n > 0 && n === l.length, `${who}: every request carries ${RULES} with AGENTS.md empty (${n}/${l.length})`);
+}
 const rt = reviewer[0]?.tools ?? [];
 ok(rt.includes("bash") && !rt.includes("edit") && !rt.includes("write"), `reviewer: bash, no edit/write (${rt.filter((t) => !t.startsWith("playwright_")).join(" ")})`);
 const mcpUp = main.some((l) => l.tools.some((t) => t.startsWith("playwright_")));

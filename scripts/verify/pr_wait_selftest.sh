@@ -15,6 +15,11 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 fails=0
 bad() { echo "✗ $1"; fails=$((fails+1)); }
+# Hermetic: the four settings are exported neutral, so the project's sdd.config.json can't leak
+# into a case (a set variable wins over the config, even when empty). The mutant copies of the
+# script have no config loader next to them either.
+neutral() { export PR_WAIT_DEPLOY=none PR_WAIT_CHECK="" PR_WAIT_DEPLOY_PATHS="" PR_WAIT_VERSION_CMD=""; }
+neutral
 
 T="$(mktemp -d "${TMPDIR:-/tmp}/sdd-prwait-XXXXXX")"
 trap 'rm -rf "$T"' EXIT
@@ -132,7 +137,22 @@ FAKE_NO_DEPLOY=1 PR_WAIT_VERSION_CMD="" PR_WAIT_DEPLOY_TIMEOUT=1 run $S 30 --mer
 [ $rc = 3 ] || bad "no deployment, no version command: exit $rc"; [ -e "$L.ver" ] && bad "an empty PR_WAIT_VERSION_CMD ran something"
 PR_WAIT_VERSION_CMD="$T/bin/ver" FAKE_VER=abc1234def5678 run $S 30 --merge   # a deployment exists: it decides
 echo "$out" | grep -q "deploy ok · prod" || bad "with a deployment: $out"; [ -e "$L.ver" ] && bad "with a deployment, the version command still ran"
-unset PR_WAIT_DEPLOY FAKE_BUCKETS FAKE_FILES
+unset FAKE_BUCKETS FAKE_FILES; neutral
+
+# 13. The settings come from sdd.config.json when the environment doesn't set them. On a copy
+# with its own config, so it says nothing about the project's.
+mkdir -p "$T/c/scripts" "$T/c/.claude/hooks"
+cp $S "$T/c/scripts/"; cp .claude/hooks/sdd_config.py "$T/c/.claude/hooks/"
+echo '{"pr_wait":{"deploy":"github-deployments","deploy_paths":"^web/","check":"true"}}' > "$T/c/sdd.config.json"
+unset PR_WAIT_DEPLOY PR_WAIT_CHECK PR_WAIT_DEPLOY_PATHS PR_WAIT_VERSION_CMD
+FAKE_BUCKETS=pass FAKE_FILES=web/a.ts run "$T/c/scripts/pr_wait.sh" 30 --merge
+echo "$out" | grep -q "deploy ok · prod ok" || bad "settings from sdd.config.json: $out"
+FAKE_BUCKETS=pass FAKE_FILES=web/a.ts PR_WAIT_DEPLOY="" run "$T/c/scripts/pr_wait.sh" 30 --merge
+echo "$out" | grep -q "deploy not tracked" || bad "an empty environment variable must win over the config: $out"
+echo '{"pr_wait":' > "$T/c/sdd.config.json"
+FAKE_BUCKETS=pass run "$T/c/scripts/pr_wait.sh" 30 --merge 2>/dev/null
+[ $rc = 64 ] && [ "$(merges)" = 0 ] || bad "broken sdd.config.json: exit $rc, $(merges) merges (expected 64, 0)"
+neutral
 
 # ── Mutation: without the condition, its case must fail (otherwise the test protects nothing) ──
 mkdir -p "$T/m/scripts"
@@ -176,6 +196,6 @@ echo "$out" | grep -q "served version" && bad "mutation «sha»: with a literal 
 grep -v 'mutation: creds' $S > "$M"
 FAKE_VER_ERR="missing SITE_TOKEN" FAKE_VER_RC=2 PR_WAIT_DEPLOY_TIMEOUT=1 run "$M" 30 --merge
 echo "$out" | grep -q "no credentials" && bad "mutation «creds»: without stopping on rc 2, the credentials case still says so (the test doesn't cover it)"
-unset PR_WAIT_DEPLOY PR_WAIT_DEPLOY_PATHS FAKE_BUCKETS PR_WAIT_CHECK FAKE_NO_DEPLOY PR_WAIT_VERSION_CMD FAKE_FILES
+unset FAKE_BUCKETS FAKE_NO_DEPLOY FAKE_FILES; neutral
 
 [ $fails = 0 ] && echo "✓ pr_wait.sh self-test passed ($n runs, 10 mutations)" || { echo "$fails failure(s)"; exit 1; }
