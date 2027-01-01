@@ -158,12 +158,18 @@ function computeShared(root) {
 // ── What would switch the rules off with every core file and entry in place ───
 const END = "(?![\\s\\S])";
 const COMMENT = new RegExp(`<!--[\\s\\S]*?(?:-->|${END})`, "g");
-const CODE = new RegExp(`^ {0,3}(\`{3,}|~{3,})[^\\n]*\\n[\\s\\S]*?(?:^ {0,3}\\1[\`~]*[ \\t]*$|${END})|\`[^\`\\n]*\``, "gm");
-// A Markdown text without its code and HTML comments: there, neither an `@import` nor the
-// rules line counts.
+// A closed fence, also inside a list item or a quote (a one-line ```x``` is not one: a backtick
+// fence's first line holds no more backticks), or inline code. A fence with no closer stays:
+// when in doubt, no false failure.
+const CODE = /^[ \t]*(?:(?:>|[-*+]|\d{1,9}[.)])[ \t]*)*(`{3,}(?=[^`\n]*$)|~{3,})[^\n]*\n[\s\S]*?^[ \t>]*\1[`~]*[ \t]*$|`[^`\n]*`/gm;
+// A Markdown text without its code and HTML comments: there, an `@import` doesn't count.
 const prose = (text) => text.replace(CODE, "").replace(COMMENT, "");
 const readText = (root, f) => readOrNull(path.join(root, f))?.toString("utf8") ?? "";
-const hasAgentsLine = (root, line) => prose(readText(root, "AGENTS.md")).split("\n").some((l) => l.trimEnd() === line);
+// The rules line only has to be outside HTML comments: code around it changes nothing, and
+// telling fences apart can only fail a good file. A `<!--` in inline code opens no comment.
+const hasAgentsLine = (root, line) => readText(root, "AGENTS.md")
+  .replace(new RegExp(`(\`[^\`\\n]*\`)|${COMMENT.source}`, "g"), (_, code) => code ?? "")
+  .split("\n").some((l) => l.trimEnd() === line);
 
 // The CLAUDE.md files that hide AGENTS.md from Claude Code; [] if one of them imports it.
 // Only a direct import on its own or between spaces is recognized (the remedy says that one).
@@ -262,7 +268,7 @@ function check(root) {
     if (!lines.includes(l)) bad.push(`${IGNORE}: line «${l}» removed`); // [m:ignore]
     else if (undone) bad.push(`${IGNORE}: «${undone}» undoes the core's line «${l}». Remove it.`); // [m:negated]
   }
-  if (!hasAgentsLine(root, lock.agents_line)) bad.push(`AGENTS.md: the line pointing to the rules is gone (inside a comment or code it doesn't count). Put back:\n    ${lock.agents_line}`); // [m:agents]
+  if (!hasAgentsLine(root, lock.agents_line)) bad.push(`AGENTS.md: the line pointing to the rules is gone (inside a comment it doesn't count). Put back:\n    ${lock.agents_line}`); // [m:agents]
   for (const f of hidingClaudeMd(root)) bad.push(`${f}: with it, Claude Code doesn't read AGENTS.md. Add the line «@${path.posix.relative(path.posix.dirname(f), "AGENTS.md")}» to it, or move its content to AGENTS.md and delete it.`); // [m:claudemd]
 
   // sdd-base also checks that the lock is current and the core holds nothing per-project.

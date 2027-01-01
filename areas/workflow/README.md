@@ -48,10 +48,11 @@ Which is which: [rules](../../.claude/rules/workflow.md#core-project-and-shared-
   (hooks count with all their fields) or undone (`!line` in `.gitignore`); `--write` renews the
   lock, only in `sdd-base`. The list of core files is `CORE_FILES` in that script.
 - **Also fails `--check`**, because it switches the rules off with the core intact:
-  `disableAllHooks`; a `claudeMdExcludes` pattern that could match the rules or `AGENTS.md`
+  `disableAllHooks`; `env.CLAUDE_CODE_DISABLE_CLAUDE_MDS` switched on in the
+  settings; a `claudeMdExcludes` pattern that could match the rules or `AGENTS.md`
   (absolute patterns count for any parent folder: start yours with `**/`); a `CLAUDE.md`,
   `.claude/CLAUDE.md` or `CLAUDE.local.md` that doesn't import `@AGENTS.md` (Claude Code then
-  stops reading it); the «Workflow rules» line of `AGENTS.md` gone or inside a comment.
+  stops reading it); the «Workflow rules» line of `AGENTS.md` gone or inside an HTML comment.
   Writing them isn't blocked (`settings.json` is shared): CI catches it.
 - **Am I `sdd-base`?** Decided by the `origin` remote; no remote = no (locked).
 - **Update:** `scripts/sdd-update.sh`, in a feature folder, brings the core from

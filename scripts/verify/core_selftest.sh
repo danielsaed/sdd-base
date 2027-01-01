@@ -191,12 +191,23 @@ hides() { broken claudemd "$1" "doesn't read AGENTS.md. Add the line «$2»" "$1
 hides CLAUDE.md @AGENTS.md 'My rules.'
 hides CLAUDE.md @AGENTS.md 'See `@AGENTS.md`\n```\n@AGENTS.md\n```'
 hides CLAUDE.md @AGENTS.md 'Mine <!-- @AGENTS.md -->'
+hides CLAUDE.md @AGENTS.md '1. ```sh\n   @AGENTS.md\n   ```'
 hides .claude/CLAUDE.md @../AGENTS.md '@AGENTS.md'
 hides CLAUDE.local.md @AGENTS.md 'mine'
 reads() { clean_d; (cd "$D" && eval "$1") || bad "fixture: $1"; run core "$D" --check; expect 0 "" "AGENTS.md still read: $1"; }
 reads "echo 'Read @AGENTS.md.' > CLAUDE.md; echo mine > .claude/CLAUDE.md"
 reads "echo '@../AGENTS.md' > .claude/CLAUDE.md"
 reads "echo '<!-- nothing -->' > CLAUDE.md"
+# Code that closes before the import: in a list item, in a quote, on one line, never closed.
+for md in '1. ```sh\n   ls\n   ```' '- ```\n  ls\n  ```' '> ```sh\n> ls\n> ```' '```npm i```' '```sh\nls'; do
+  clean_d; printf '%b\n@AGENTS.md\n' "$md" > "$D/CLAUDE.md"
+  run core "$D" --check; expect 0 "" "@AGENTS.md below «$md»"
+done
+# The rules line below the same shapes, inside a fence too, and after a `<!--` written as code.
+for md in '1. ```sh\n   ls\n   ```' '```npm i```' '```sh' 'Comments open with `<!--`.'; do
+  clean_d; { printf '# shop\n\n%b\n\n' "$md"; printf '%s\n' "$line"; } > "$D/AGENTS.md"
+  run core "$D" --check; expect 0 "" "the rules line below «$md»"
+done
 reads "ln -s AGENTS.md CLAUDE.md"
 broken deny .claude/settings.json "deny entry «Read(./.env)» removed" "a deny entry removed" \
   "edit_json .claude/settings.json 'd[\"permissions\"][\"deny\"].remove(\"Read(./.env)\")'"
