@@ -104,6 +104,15 @@ areas and specs work, or what either tool can do.
 - Making the CI check mandatory on GitHub (a setting of each repo, done by the user; private
   repos need a paid plan). Without it, `pr_wait.sh --merge` still refuses a red PR.
 
+## Residual risks accepted (review 2)
+Each takes an unusual edit, and the rules still load or CI still catches the result:
+- `--check` passes with `@AGENTS.md` inside an indented code block, `<details>` or multi-line
+  inline code, and fails on an indirect import or some excludes that are harmless (its message
+  says what to write instead).
+- A later `!.env*` or `!.env.local` in `.gitignore` isn't noticed (only the exact `!line` is).
+- Guard: `cp -rT` onto a core folder, or a core file placed in the source by the same command,
+  pass; CI catches both.
+
 ## Outcome
 <!-- Written at close, when this file moves to areas/<area>/done/YYYY-MM-<slug>.md:
 3-5 lines — PR #N, what deviated from the spec and why, residual risks accepted. -->
